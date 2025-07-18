@@ -94,7 +94,6 @@ set(HERMES_SOURCES
     src/recalculate_metric.cxx
     src/relax_potential.cxx
     src/sheath_closure.cxx
-    src/sheath_boundary.cxx
     src/sheath_boundary_fci.cxx
     src/sheath_boundary_simple.cxx
     src/sheath_boundary_insulating.cxx
@@ -177,7 +176,6 @@ set(HERMES_SOURCES
     include/recalculate_metric.hxx
     include/recycling.hxx
     include/relax_potential.hxx
-    include/sheath_boundary.hxx
     include/sheath_boundary_fci.hxx
     include/sheath_boundary_simple.hxx
     include/sheath_boundary_insulating.hxx

@@ -1,18 +1,20 @@
 #include "gtest/gtest.h"
+
+#include <algorithm>
 #include <cmath>
 
 #include "fake_mesh_fixture.hxx"
 #include "test_extras.hxx" // FakeMesh
 
+#include <bout/boundary_region_iter.hxx>
 #include <bout/bout_types.hxx>
 #include <bout/boutexception.hxx>
 #include <bout/output.hxx>
 #include <bout/region.hxx>
+#include <bout/sys/range.hxx>
+#include <bout/utils.hxx>
 
-#include "../../include/sheath_boundary.hxx"
-
-#include <algorithm>
-#include <cmath>
+#include "../../include/sheath_boundary_simple.hxx"
 
 /// Global mesh
 namespace bout {
@@ -31,6 +33,11 @@ using namespace bout::globals;
 using SheathBoundaryTest = FakeMeshFixture;
 
 TEST_F(SheathBoundaryTest, DontSetPotential) {
+  // FakeMesh doesn't add these boundaries!
+  using namespace bout::boundary;
+  mesh->addBoundary(NewBoundaryRegionYUp("upper", mesh->xstart, mesh->xend, mesh));
+  mesh->addBoundary(NewBoundaryRegionYDown("lower", mesh->xstart, mesh->xend, mesh));
+
   Options options;
   options["units"]["eV"] = 1.0; // Voltage normalisation
 
@@ -61,6 +68,11 @@ TEST_F(SheathBoundaryTest, DontSetPotential) {
 }
 
 TEST_F(SheathBoundaryTest, CalculatePotential) {
+  // FakeMesh doesn't add these boundaries!
+  using namespace bout::boundary;
+  mesh->addBoundary(NewBoundaryRegionYUp("upper", mesh->xstart, mesh->xend, mesh));
+  mesh->addBoundary(NewBoundaryRegionYDown("lower", mesh->xstart, mesh->xend, mesh));
+
   Options options{{"test", {{"always_set_phi", true}}}};
   options["units"]["eV"] = 1.0; // Voltage normalisation
 
@@ -107,6 +119,11 @@ TEST_F(SheathBoundaryTest, CalculatePotential) {
 }
 
 TEST_F(SheathBoundaryTest, CalculatePotentialIonSEE) {
+  // FakeMesh doesn't add these boundaries!
+  using namespace bout::boundary;
+  mesh->addBoundary(NewBoundaryRegionYUp("upper", mesh->xstart, mesh->xend, mesh));
+  mesh->addBoundary(NewBoundaryRegionYDown("lower", mesh->xstart, mesh->xend, mesh));
+
   // Same setup as CalculatePotential, but enable ion-induced secondary electron emission
   // and check that the floating potential decreases.
 
@@ -165,6 +182,11 @@ TEST_F(SheathBoundaryTest, CalculatePotentialIonSEE) {
 }
 
 TEST_F(SheathBoundaryTest, PotentialChangeSymmetricOnYBoundaries) {
+  // FakeMesh doesn't add these boundaries!
+  using namespace bout::boundary;
+  mesh->addBoundary(NewBoundaryRegionYUp("upper", mesh->xstart, mesh->xend, mesh));
+  mesh->addBoundary(NewBoundaryRegionYDown("lower", mesh->xstart, mesh->xend, mesh));
+
   // Use a y-symmetric density (no y dependence) and vary Te/Ti over x and z.
   // With symmetric input, the ion-SEE-induced change in floating potential should be
   // identical at both y boundaries.
@@ -230,6 +252,11 @@ TEST_F(SheathBoundaryTest, PotentialChangeSymmetricOnYBoundaries) {
 }
 
 TEST_F(SheathBoundaryTest, IonSEE) {
+  // FakeMesh doesn't add these boundaries!
+  using namespace bout::boundary;
+  mesh->addBoundary(NewBoundaryRegionYUp("upper", mesh->xstart, mesh->xend, mesh));
+  mesh->addBoundary(NewBoundaryRegionYDown("lower", mesh->xstart, mesh->xend, mesh));
+
   // Test ion-induced secondary electron emission
 
   const BoutReal Ne = 0.4;
@@ -417,6 +444,11 @@ TEST_F(SheathBoundaryTest, NegativeBohmSmoothingThrows) {
 }
 
 TEST_F(SheathBoundaryTest, SmoothBohmSetsVelocityClosure) {
+  // FakeMesh doesn't add these boundaries!
+  using namespace bout::boundary;
+  mesh->addBoundary(NewBoundaryRegionYUp("upper", mesh->xstart, mesh->xend, mesh));
+  mesh->addBoundary(NewBoundaryRegionYDown("lower", mesh->xstart, mesh->xend, mesh));
+
   for (const BoutReal smoothing : {0.0, 0.1}) {
     Options options{{"test", {{"bohm_smoothing", smoothing}}}};
     options["units"]["eV"] = 1.0;

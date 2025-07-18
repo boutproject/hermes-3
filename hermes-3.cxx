@@ -66,7 +66,6 @@
 #include "include/scale_timederivs.hxx"
 #include "include/selflimiting_source.hxx"
 #include "include/set_temperature.hxx"
-#include "include/sheath_boundary.hxx"
 #include "include/sheath_boundary_fci.hxx"
 #include "include/sheath_boundary_insulating.hxx"
 #include "include/sheath_boundary_simple.hxx"
