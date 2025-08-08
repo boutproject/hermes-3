@@ -60,9 +60,9 @@ Top-level components are defined underneath the ``[hermes]`` section:
 
 A top-level component is either a component which requires to have information
 regarding all species (e.g. ``[sheath_boundary_simple]`` or ``[sound_speed]``),
-or a species itself (e.g. ``[d+]``). Apart from species, each component name
-has a corresponding header and/or implementation file, e.g.
-``sheath_boundary_simple.hxx`` and ``sheath_boundary_simple.cxx``.
+or a species itself (e.g. ``[d+]``). Apart from species, each component name has
+a corresponding header and/or implementation file, e.g. ``sound_speed.hxx`` and
+``sound_speed.cxx``.
 
 Species-level components are instantiated individually for each species, and
 so are defined inside the top-level species component. Common species-level components

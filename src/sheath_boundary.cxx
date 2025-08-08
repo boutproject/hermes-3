@@ -1,4 +1,4 @@
-#include "../include/sheath_boundary_simple.hxx"
+#include "../include/sheath_boundary.hxx"
 #include "../include/hermes_utils.hxx"
 #include "component.hxx"
 #include "guarded_options.hxx"

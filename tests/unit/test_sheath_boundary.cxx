@@ -14,7 +14,7 @@
 #include <bout/sys/range.hxx>
 #include <bout/utils.hxx>
 
-#include "../../include/sheath_boundary_simple.hxx"
+#include "../../include/sheath_boundary.hxx"
 
 /// Global mesh
 namespace bout {

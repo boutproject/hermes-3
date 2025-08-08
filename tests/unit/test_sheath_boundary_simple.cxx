@@ -14,7 +14,7 @@
 #include <bout/output.hxx>
 #include <bout/sys/range.hxx>
 
-#include "../../include/sheath_boundary_simple.hxx"
+#include "../../include/sheath_boundary.hxx"
 
 // The unit tests use the global mesh
 using namespace bout::globals;
