@@ -18,8 +18,9 @@ BOUT_ENUM_CLASS_NS(hermes, SheathLimitMode, limit, exponential, linear);
 
 namespace hermes {
 enum class SheathKind : std::uint8_t {
-  normal, // Uses a model for electron heat transmission
-  simple, // User-set value for electron heat transmission
+  normal,     // Uses a model for electron heat transmission
+  simple,     // User-set value for electron heat transmission
+  insulating, // Insulating sheath, free potential BC
 };
 }
 
@@ -214,9 +215,9 @@ struct SheathBoundary : public SheathBoundaryBase {
   ///   - floor_potential          Apply floor to sheath potential?
   ///   - secondary_electron_coef  Effective secondary electron emission coefficient
   ///   - sin_alpha                Sine of the angle between magnetic field line and wall
-  ///   surface (0 to 1)
+  ///                              surface (0 to 1)
   ///   - always_set_phi           Always set phi field? Default is to only modify if
-  ///   already set
+  ///                              already set
   SheathBoundary(const std::string& name, Options& options,
                  [[maybe_unused]] Solver* solver)
       : SheathBoundaryBase(name, options, hermes::SheathKind::normal) {}
@@ -224,9 +225,37 @@ struct SheathBoundary : public SheathBoundaryBase {
   static constexpr auto type = "sheath_boundary";
 };
 
+/// Insulating sheath boundary condition at the wall in Y
+///
+/// This is a collective component, because it couples all charged species
+///
+/// Adapted from the `sheath_boundary` component, but always sets the current
+/// density to zero
+struct SheathBoundaryInsulating : public SheathBoundaryBase {
+  /// # Input options
+  /// - <name>  e.g. "sheath_boundary_simple"
+  ///   - lower_y                  Boundary on lower y?
+  ///   - upper_y                  Boundary on upper y?
+  ///   - gamma_e                  Electron sheath heat transmission coefficient
+  ///   - wall_potential           Voltage of the wall [Volts]
+  ///   - floor_potential          Apply floor to sheath potential?
+  ///   - secondary_electron_coef  Effective secondary electron emission coefficient
+  ///   - sin_alpha                Sine of the angle between magnetic field line and wall
+  ///                              surface (0 to 1)
+  ///   - always_set_phi           Always set phi field? Default is to only modify if
+  ///                              already set
+  SheathBoundaryInsulating(const std::string& name, Options& options,
+                           [[maybe_unused]] Solver* solver)
+      : SheathBoundaryBase(name, options, hermes::SheathKind::insulating) {}
+
+  static constexpr auto type = "sheath_boundary_insulating";
+};
+
 namespace {
 const RegisterComponent<SheathBoundarySimple> registercomponentsheathboundarysimple;
 const RegisterComponent<SheathBoundary> registercomponentsheathboundary;
+const RegisterComponent<SheathBoundaryInsulating>
+    registercomponentsheathboundaryinsulating;
 } // namespace
 
 #endif // SHEATH_BOUNDARY_SIMPLE_H

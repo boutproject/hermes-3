@@ -375,6 +375,10 @@ Field3D SheathBoundaryBase::init_phi(GuardedOptions& state, GuardedOptions& alls
     return calculate_phi_Tskhakaya(allspecies, Ne, Te, Me);
   case hermes::SheathKind::simple:
     return calculate_phi_simple(allspecies, Ne, Te, Me);
+  case hermes::SheathKind::insulating:
+    // No model for potential for this case, but return something to
+    // avoid duplicated checks later
+    return 0.0;
   };
 
   // Shouldn't reach here!
@@ -630,6 +634,14 @@ void SheathBoundaryBase::transform_impl(GuardedOptions& state) {
     // Free boundary potential linearly extrapolated
     point.next(phi) = limitFree(point, phi, hermes::SheathLimitMode::linear);
 
+    if (kind == hermes::SheathKind::insulating) {
+      // Set zero flow through boundary
+      // This will be modified when iterating over the ions
+      point.next(Ve) = -point.current(Ve);
+      point.next(NVe) = -point.current(NVe);
+      return;
+    }
+
     const BoutReal nesheath = 0.5 * (point.next(Ne) + point.current(Ne));
     const BoutReal tesheath =
         0.5 * (point.next(Te) + point.current(Te)); // electron temperature
@@ -659,6 +671,8 @@ void SheathBoundaryBase::transform_impl(GuardedOptions& state) {
       case hermes::SheathKind::normal:
         return floor((2 / (1. - Ge)) + ((phisheath - phi_wall) / floor(tesheath, 1e-5)),
                      0.0);
+      case hermes::SheathKind::insulating:
+        HERMES_UNREACHABLE;
       }
       HERMES_UNREACHABLE;
     }();
@@ -696,8 +710,6 @@ void SheathBoundaryBase::transform_impl(GuardedOptions& state) {
     point.at(electron_sheath_power_ylow, i_power) += heatflow; // [W]
   });
 
-  set(diagnostics["e"]["energy_source"], hflux_e);
-
   // Set electron density and temperature, now with boundary conditions
   // Note: Clear parallel slices because they do not contain boundary conditions.
   Ne.clearParallelSlices();
@@ -707,21 +719,26 @@ void SheathBoundaryBase::transform_impl(GuardedOptions& state) {
   setBoundary(electrons["temperature"], fromFieldAligned(Te));
   setBoundary(electrons["pressure"], fromFieldAligned(Pe));
 
-  // Set energy source (negative in cell next to sheath)
-  // Note: electron_energy_source includes any sources previously set in other components
-  set(electrons["energy_source"], fromFieldAligned(electron_energy_source));
+  // Insulating BCs set these _after_ calculating ion flows
+  if (kind != hermes::SheathKind::insulating) {
+    set(diagnostics["e"]["energy_source"], hflux_e);
 
-  // Add the total sheath power flux to the tracker of y power flows
-  // WARNING: this is only the additional source and is missing advection
-  add(electrons["energy_flow_ylow"], fromFieldAligned(electron_sheath_power_ylow));
+    // Set energy source (negative in cell next to sheath)
+    // Note: electron_energy_source includes any sources previously set in other components
+    set(electrons["energy_source"], fromFieldAligned(electron_energy_source));
 
-  if (IS_SET_NOBOUNDARY(electrons["velocity"])) {
-    Ve.clearParallelSlices();
-    setBoundary(electrons["velocity"], fromFieldAligned(Ve));
-  }
-  if (IS_SET_NOBOUNDARY(electrons["momentum"])) {
-    NVe.clearParallelSlices();
-    setBoundary(electrons["momentum"], fromFieldAligned(NVe));
+    // Add the total sheath power flux to the tracker of y power flows
+    // WARNING: this is only the additional source and is missing advection
+    add(electrons["energy_flow_ylow"], fromFieldAligned(electron_sheath_power_ylow));
+
+    if (IS_SET_NOBOUNDARY(electrons["velocity"])) {
+      Ve.clearParallelSlices();
+      setBoundary(electrons["velocity"], fromFieldAligned(Ve));
+    }
+    if (IS_SET_NOBOUNDARY(electrons["momentum"])) {
+      NVe.clearParallelSlices();
+      setBoundary(electrons["momentum"], fromFieldAligned(NVe));
+    }
   }
 
   if (always_set_phi or (state.isSection("fields") and state["fields"].isSet("phi"))) {
@@ -824,6 +841,7 @@ void SheathBoundaryBase::transform_impl(GuardedOptions& state) {
       const BoutReal C_i_sq = [&]() {
         switch (kind) {
         case hermes::SheathKind::normal:
+        case hermes::SheathKind::insulating:
           return ((adiabatic * tisheath) + ((Zi * s_i * tesheath) * (grad_ne / grad_ni)))
                  / Mi;
         case hermes::SheathKind::simple:
@@ -847,7 +865,8 @@ void SheathBoundaryBase::transform_impl(GuardedOptions& state) {
       // Note: Here this is negative because visheath < 0
       const BoutReal q = [&]() {
         switch (kind) {
-        case hermes::SheathKind::normal: {
+        case hermes::SheathKind::normal:
+        case hermes::SheathKind::insulating: {
           // Ion sheath heat transmission coefficient
           // TODO(peter): Should this 2.5 be `-1 - 1/(adiabatic - 1)`?
           const BoutReal _gamma_i = 2.5 + (0.5 * Mi * C_i_sq / tisheath);
@@ -870,6 +889,12 @@ void SheathBoundaryBase::transform_impl(GuardedOptions& state) {
       // Set boundary conditions on flows
       point.next(Vi) = 2. * visheath_flow - point.current(Vi);
       point.next(NVi) = 2. * Mi * nisheath * visheath_flow - point.current(NVi);
+
+      if (kind == hermes::SheathKind::insulating) {
+        // Add electron flow to balance current
+        point.next(Ve) += 2. * visheath * Zi;
+        point.next(NVe) += 2. * Me * nisheath * visheath;
+      }
 
       // Cross-sectional area in XZ plane and cell volume
       const auto& da = point.current(point.is_lower() ? coord->cell_area_ylow()
@@ -952,6 +977,74 @@ void SheathBoundaryBase::transform_impl(GuardedOptions& state) {
 
     set(diagnostics[kv.first]["energy_source"], hflux_i);
     set(diagnostics[kv.first]["particle_source"], particle_source);
+  }
+
+  if (kind == hermes::SheathKind::insulating) {
+    //////////////////////////////////////////////////////////////////
+    // Electrons
+    // This time adding energy sink, having calculated flow
+
+    ybndry.iter([&](const bout::boundary::BoundaryIterator auto& point) {
+      const BoutReal nesheath = 0.5 * (point.next(Ne) + point.current(Ne));
+      const BoutReal tesheath =
+          0.5 * (point.next(Te) + point.current(Te)); // electron temperature
+      // Electron velocity into sheath (< 0). Calculated from ion flow
+      const BoutReal vesheath = 0.5 * (point.next(Ve) + point.current(Ve));
+      const BoutReal vesheath_flow = no_flow ? 0.0 : vesheath;
+
+      // Take into account the flow of energy due to fluid flow
+      // This is additional energy flux through the sheath
+      // Note: Here this is negative because vesheath < 0
+      const BoutReal q = (((gamma_e - 1 - (1 / (electron_adiabatic - 1))) * tesheath)
+                          - (0.5 * Me * SQ(vesheath)))
+                         * nesheath * vesheath;
+
+      // Cross-sectional area in XZ plane and cell volume
+      const auto& da = point.current(point.is_lower() ? coord->cell_area_ylow()
+                                                      : coord->cell_area_yhigh());
+      const auto& da_dv = point.current(point.is_lower() ? da_dv_m : da_dv_p);
+
+      // Get power and energy source
+      // Multiply by cell area to get power
+      const BoutReal heatflow = q * da; // [W]
+      // Divide by cell volume to get energy loss rate
+      const BoutReal power = heatflow / point.current(coord->cell_volume()); // [Wm^-3]
+
+#if CHECKLEVEL >= 1
+      if (!std::isfinite(power)) {
+        throw BoutException("Non-finite power at {} : Te {} Ne {} Ve {}", point.ind(),
+                            tesheath, nesheath, vesheath);
+      }
+#endif
+
+      point.current(electron_energy_source) -= point.dir() * power;
+      // Total heat flux for diagnostic purposes
+      const BoutReal q_no_flow = gamma_e * tesheath * nesheath * vesheath_flow; // [Wm^-2]
+      point.current(hflux_e) -= point.dir() * q_no_flow * da_dv;                // [Wm^-3]
+      // lower Y: sheath boundary power placed in final domain cell
+      // upper Y: sheath boundary power placed in ylow side of inner guard cell
+      const auto i_power = point.is_lower() ? 1 : 0;
+      point.at(electron_sheath_power_ylow, i_power) += heatflow; // [W]
+    });
+
+    set(diagnostics["e"]["energy_source"], hflux_e);
+
+    // Set energy source (negative in cell next to sheath)
+    // Note: electron_energy_source includes any sources previously set in other
+    // components
+    set(electrons["energy_source"], fromFieldAligned(electron_energy_source));
+
+    // Add the total sheath power flux to the tracker of y power flows
+    add(electrons["energy_flow_ylow"], fromFieldAligned(electron_sheath_power_ylow));
+
+    if (IS_SET_NOBOUNDARY(electrons["velocity"])) {
+      Ve.clearParallelSlices();
+      setBoundary(electrons["velocity"], fromFieldAligned(Ve));
+    }
+    if (IS_SET_NOBOUNDARY(electrons["momentum"])) {
+      NVe.clearParallelSlices();
+      setBoundary(electrons["momentum"], fromFieldAligned(NVe));
+    }
   }
 }
 
