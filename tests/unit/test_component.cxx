@@ -211,7 +211,8 @@ struct ConcreteComponentTests : public FakeMeshFixture,
              {"hthe", 1.0},
              {"Bpxy", 1.0},
              {"Bxy", 1.0},
-             {"external_apar", 1.0}}});
+             {"external_apar", 1.0},
+             {"penalty_mask", 0.0}}});
     if (required_params.isSection(typname)) {
       options[objname] = required_params[typname].copy();
     }
