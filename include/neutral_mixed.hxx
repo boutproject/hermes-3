@@ -85,6 +85,7 @@ private:
 
   /// Pressure that increases into the wall? (<0 = off)
   BoutReal wall_pressure_factor;
+  bool wall_pressure_parallel{false};
   Field3D wall_depth;
 
   bool output_ddt; ///< Save time derivatives?

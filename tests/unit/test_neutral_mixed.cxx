@@ -343,6 +343,32 @@ auto runDnnTest(Options options, bool with_collisions = false) {
   return std::make_tuple(Dnn, Dunl, Dmax);
 #endif
 }
+
+auto runWallPressureParallelTest(Options options, const Field3D& wall_depth,
+                                 const Options& mesh_values = {}) {
+  Options values = mesh_values.copy();
+  values["wall_depth"] = wall_depth;
+  static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource(values));
+
+  FakeSolver solver;
+  options["units"] = {
+      {"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}, {"meters", 1.0}};
+  NeutralMixed component("d", options, &solver);
+
+  const Options state = {{"species",
+                          {{"d",
+                            {{"density", 1.0},
+                             {"density_source", 0.0},
+                             {"pressure", 1.0},
+                             {"energy_source", 0.0},
+                             {"momentum", 0.0},
+                             {"momentum_source", 0.0},
+                             {"temperature", 1.0},
+                             {"velocity", 0.0}}}}}};
+  component.finally(state);
+
+  return solver.getTimeDerivs()["NVd"].as<Field3D>();
+}
 } // namespace
 
 // Check that flux limiter reduces to a simple harmonic mean when sharpness = 1.0.
@@ -452,4 +478,60 @@ TEST_F(NeutralMixedTest, DnnCollisionalityFloor) {
     EXPECT_LT(Dnn_lo_lmax[i], Dnn_hi_lmax[i]);
   }
 #endif
+}
+
+TEST_F(NeutralMixedTest, WallPressureParallelAddsForceOutOfWall) {
+  const Field3D wall_depth =
+      makeField<Field3D>([](Ind3D& i) { return static_cast<BoutReal>(i.y()); }, mesh);
+
+  const Field3D ddt_NVd =
+      runWallPressureParallelTest({{"d",
+                                    {{"type", "neutral_mixed"},
+                                     {"AA", 2.0},
+                                     {"wall_pressure_factor", 1.0},
+                                     {"wall_pressure_parallel", true}}}},
+                                  wall_depth);
+
+  BOUT_FOR_SERIAL(i, ddt_NVd.getRegion("RGN_NOBNDRY")) { EXPECT_LT(ddt_NVd[i], 0.0); }
+}
+
+TEST_F(NeutralMixedTest, WallPressureParallelOffIsUnchanged) {
+  const Field3D wall_depth =
+      makeField<Field3D>([](Ind3D& i) { return static_cast<BoutReal>(i.y()); }, mesh);
+
+  const Field3D baseline = runWallPressureParallelTest(
+      {{"d", {{"type", "neutral_mixed"}, {"AA", 2.0}, {"wall_pressure_factor", 1.0}}}},
+      wall_depth);
+  const Field3D with_option_off =
+      runWallPressureParallelTest({{"d",
+                                    {{"type", "neutral_mixed"},
+                                     {"AA", 2.0},
+                                     {"wall_pressure_factor", 1.0},
+                                     {"wall_pressure_parallel", false}}}},
+                                  wall_depth);
+
+  EXPECT_TRUE(IsFieldEqual(with_option_off, baseline, "RGN_NOBNDRY", 0.0));
+}
+
+TEST_F(NeutralMixedTest, WallDepthMustBeZeroInPlasma) {
+  const Field3D wall_depth = makeField<Field3D>(
+      [](Ind3D& i) { return (i.y() == 1) ? 0.5 : static_cast<BoutReal>(i.y() - 1); },
+      mesh);
+  const Field3D penalty_mask =
+      makeField<Field3D>([](Ind3D& i) { return (i.y() == 1) ? 0.0 : 1.0; }, mesh);
+
+  static_cast<FakeMesh*>(mesh)->setGridDataSource(new FakeGridDataSource{
+      {{"wall_depth", wall_depth}, {"penalty_mask", penalty_mask}}});
+
+  FakeSolver solver;
+  Options options{
+      {"units",
+       {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}, {"meters", 1.0}}},
+      {"d",
+       {{"type", "neutral_mixed"},
+        {"AA", 2.0},
+        {"wall_pressure_factor", 1.0},
+        {"wall_pressure_parallel", true}}}};
+
+  EXPECT_THROW(NeutralMixed component("d", options, &solver), BoutException);
 }

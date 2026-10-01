@@ -739,6 +739,12 @@ where :math:`f_w` is `wall_pressure_factor` and :math:`d_w` is `wall_depth`. Thi
 pressure to increase into the wall when calculating perpendicular transport, without directly adding a separate
 evolving pressure term. The option is off by default, and enabling it requires `wall_depth` to be present in the mesh.
 
+If ``wall_pressure_parallel = true``, the same wall-enhanced pressure is also used in the neutral parallel momentum
+equation, replacing :math:`\nabla_\parallel P_n` with :math:`\nabla_\parallel\left(P_n (1 + f_w d_w)\right)`.
+The pressure-work term in the evolving pressure equation remains :math:`v_{\parallel,n}\nabla_\parallel P_n`, so only
+the NV equation sees the wall bias. When `wall_depth` is provided, it must stay non-negative and be zero in plasma
+cells where `penalty_mask = 0`.
+
 The unlimited diffusion coefficient is defined as:
 
 .. math::

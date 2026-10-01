@@ -30,6 +30,25 @@ using bout::globals::mesh;
 
 using ParLimiter = hermes::Limiter;
 
+namespace {
+void validateWallDepth(Field3D& wall_depth, Options& alloptions) {
+  const std::string mask_name =
+      alloptions["sheath_boundary_penalty"]["mask_name"].withDefault<std::string>(
+          "penalty_mask");
+  Field3D penalty_mask;
+  const bool have_penalty_mask = (mesh->get(penalty_mask, mask_name) == 0);
+
+  for (const auto& i : wall_depth.getRegion("RGN_ALL")) {
+    if (wall_depth[i] < 0.0) {
+      throw BoutException("wall_depth must be non-negative");
+    }
+    if (have_penalty_mask && penalty_mask[i] == 0.0 && wall_depth[i] != 0.0) {
+      throw BoutException("wall_depth must be zero where penalty_mask is zero");
+    }
+  }
+}
+} // namespace
+
 NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver* solver)
     : NamedComponent(name, {readWrite("species:{name}:{outputs}")}), name(name) {
 
@@ -206,10 +225,15 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
                              .doc("Add pressure depending on wall_depth. Units of "
                                   "inverse wall_depth. <0 = off.")
                              .withDefault(-1.0);
+  wall_pressure_parallel =
+      options["wall_pressure_parallel"]
+          .doc("Apply the wall-pressure enhancement to the parallel NV equation?")
+          .withDefault<bool>(false);
   if (wall_pressure_factor > 0.0) {
     if (mesh->get(wall_depth, "wall_depth") != 0) {
       throw BoutException("wall_pressure_factor needs a wall_depth field in the mesh");
     }
+    validateWallDepth(wall_depth, alloptions);
   }
 
   // Try to read the pressure source from the mesh
@@ -665,11 +689,16 @@ void NeutralMixed::finally(const Options& state) {
     // Neutral momentum
     TRACE("Neutral momentum");
 
+    const Field3D parallel_pressure =
+        (wall_pressure_parallel && wall_pressure_factor > 0.0)
+            ? Pn * (1. + wall_pressure_factor * wall_depth)
+            : Pn;
+
     ddt(NVn) = -AA
                    * FV::Div_par_fvv<ParLimiter>( // Momentum flow
                        Nnlim, Vn, sound_speed)
 
-               - Grad_par(Pn); // Pressure gradient
+               - Grad_par(parallel_pressure); // Pressure gradient
 
     // Perpendicular advection of momentum
     if (nonorthogonal_operators) {
