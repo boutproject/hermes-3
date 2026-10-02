@@ -287,10 +287,9 @@ endif()
 
 if(HERMES_TESTS)
   enable_testing()
+  find_program(PYTHON_EXECUTABLE NAMES python3.12 python3 REQUIRED)
 
   if(BOUT_ENABLE_METRIC_3D)
-    find_program(PYTHON_EXECUTABLE NAMES python3.12 python3 REQUIRED)
-
     add_custom_command(
       TARGET setup-test
       PRE_BUILD
@@ -399,6 +398,11 @@ if(HERMES_TESTS)
   hermes_add_integrated_test(2D-fluid-anomalous-fci REQUIRES
                              BOUT_ENABLE_METRIC_3D)
   hermes_add_integrated_test(1D-conduction-fci REQUIRES BOUT_ENABLE_METRIC_3D)
+  add_test(
+    NAME penalty_common_selftest
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests/integrated
+    COMMAND ${Python3_EXECUTABLE} penalty_common/selftest.py)
+  set_tests_properties(penalty_common_selftest PROPERTIES LABELS integration)
 
   # Unit tests
   option(HERMES_UNIT_TESTS "Build the unit tests" ON)
