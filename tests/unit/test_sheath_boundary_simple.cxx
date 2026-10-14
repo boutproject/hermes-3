@@ -6,6 +6,8 @@
 #include "hermes_utils.hxx"
 #include "test_extras.hxx" // FakeMesh
 
+#include <bout/boundary_region.hxx>
+#include <bout/boundary_region_iter.hxx>
 #include <bout/bout_types.hxx>
 #include <bout/constants.hxx>
 #include <bout/field_factory.hxx> // For generating functions
@@ -29,6 +31,11 @@ TEST_F(SheathBoundarySimpleTest, DontSetPotential) {
   options["test"]["lower_y"] = false;
   options["test"]["upper_y"] = true;
   options["test"]["diagnose"] = true;
+
+  // FakeMesh doesn't add these boundaries!
+  using namespace bout::boundary;
+  mesh->addBoundary(NewBoundaryRegionYUp("upper", mesh->xstart, mesh->xend, mesh));
+  mesh->addBoundary(NewBoundaryRegionYDown("lower", mesh->xstart, mesh->xend, mesh));
 
   SheathBoundarySimple component("test", options, nullptr);
 
@@ -137,6 +144,11 @@ TEST_F(SheathBoundarySimpleTest, PotentialChangeSymmetricOnYBoundaries) {
   // With symmetric input, the ion-SEE-induced change in floating potential should be
   // identical at both y boundaries.
 
+  // FakeMesh doesn't add these boundaries!
+  using namespace bout::boundary;
+  mesh->addBoundary(NewBoundaryRegionYUp("upper", mesh->xstart, mesh->xend, mesh));
+  mesh->addBoundary(NewBoundaryRegionYDown("lower", mesh->xstart, mesh->xend, mesh));
+
   Options field_options;
   Field3D N = FieldFactory::get()->create3D("1 + x", &field_options, mesh);
   Field3D Te =
@@ -201,6 +213,11 @@ TEST_F(SheathBoundarySimpleTest, CalculatePotential) {
   const WithQuietOutput quiet{output_info};
   Options options{{"test", {{"always_set_phi", true}}}};
   options["units"]["eV"] = 1.0; // Voltage normalisation
+
+  // FakeMesh doesn't add these boundaries!
+  using namespace bout::boundary;
+  mesh->addBoundary(NewBoundaryRegionYUp("upper", mesh->xstart, mesh->xend, mesh));
+  mesh->addBoundary(NewBoundaryRegionYDown("lower", mesh->xstart, mesh->xend, mesh));
 
   SheathBoundarySimple component("test", options, nullptr);
   component.declareAllSpecies({"e", "h+"});
