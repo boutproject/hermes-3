@@ -69,6 +69,9 @@ Field3D D4DZ4_Index(const Field3D& f);
 // Div ( k * Grad(f) )
 Field2D Laplace_FV(const Field2D& k, const Field2D& f);
 
+Field3D low_sourceterm(const Field3D& f, const BoutReal lowvalue,
+                       const BoutReal scalefactor, const bool exponential = false);
+
 /// Perpendicular diffusion including X and Y directions
 /// Takes Div_a_Grad_perp from BOUT++ and adds flows
 Field3D Div_a_Grad_perp_flows(const Field3D& a, const Field3D& f, Field3D& flux_xlow,

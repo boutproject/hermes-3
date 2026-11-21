@@ -118,6 +118,9 @@ EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* so
   const BoutReal Tnorm = units["eV"];
   const BoutReal Omega_ci = 1. / units["seconds"].as<BoutReal>();
 
+  T_lowsource = options["T_lowsource"].withDefault(-1.0) / Tnorm;
+  lowsource_scale = options["lowsource_scale"].withDefault(1e-6) * Omega_ci;
+
   auto& p_options = alloptions[std::string("P") + name];
   source_normalisation =
       SI::qe * Nnorm * Tnorm * Omega_ci; // [Pa/s] or [W/m^3] if converted to energy
@@ -376,6 +379,11 @@ void EvolvePressure::finally(const Options& state) {
 
   //////////////////////
   // Other sources
+
+  if (T_lowsource > 0.0) {
+    Field3D TE_lowsource = low_sourceterm(T, T_lowsource, lowsource_scale, false);
+    ddt(P) += TE_lowsource;
+  }
 
   if (source_time_dependent) {
     // Evaluate the source_prefactor function at the current time in seconds and scale
