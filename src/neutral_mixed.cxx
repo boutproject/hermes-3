@@ -453,8 +453,12 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
 
 void NeutralMixed::transform_impl(GuardedOptions& state) {
 
-  // Set boundary conditions and flooring before communication
-  // Otherwise the interpolation is potentially wrong
+  // Set boundary conditions otherwise the interpolation is potentially wrong
+  if (mesh->isFci()) {
+    Nn.applyBoundary();
+    Pn.applyBoundary();
+    NVn.applyBoundary();
+  }
 
   mesh->communicate(Nn, Pn, NVn);
   if (!mesh->isFci()) {
@@ -473,11 +477,13 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
   // Nnlim Used where division by neutral density is needed
   Nnlim = softFloor(Nn, density_floor);
   Tn = Pn / Nnlim;
-  Tn.applyBoundary();
-
   Vn = NVn / (AA * Nnlim);
-  Vn.applyBoundary();
-  NVn.applyBoundary();
+
+  if (!isMMS) {
+    Tn.applyBoundary();
+    Vn.applyBoundary();
+    NVn.applyBoundary();
+  }
 
   /////////////////////////////////////////////////////
   // Parallel boundary conditions
