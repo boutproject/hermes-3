@@ -456,9 +456,6 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
   // Set boundary conditions and flooring before communication
   // Otherwise the interpolation is potentially wrong
 
-  Nn = floor(Nn, 0.0);
-  Pn = floor(Pn, 0.0);
-
   Nn.applyBoundary();
   NVn.applyBoundary();
   Pn.applyBoundary();
@@ -474,6 +471,11 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
     Pn.applyParallelBoundary();
     NVn.applyParallelBoundary();
   }
+
+  // Floor after communication to also floor possible
+  // negative numbers of the interpolation
+  Nn = floor(Nn, 0.0);
+  Pn = floor(Pn, 0.0);
 
   // Nnlim Used where division by neutral density is needed
   Nnlim = softFloor(Nn, density_floor);
