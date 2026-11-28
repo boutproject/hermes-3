@@ -71,7 +71,7 @@ Field3D Div_a_Grad_perp_all(Field3D& a, Field3D& f, Field3D& flow_xlow,
   if (a.isFci()) {
     return (*dagpop)(a, f, flow_xlow, flow_ylow, false);
   }
-  return Div_a_Grad_perp_upwind_flows(a, f, flow_xlow, flow_ylow);
+  return Div_a_Grad_perp_flows(a, f, flow_xlow, flow_ylow);
 }
 } // namespace
 
