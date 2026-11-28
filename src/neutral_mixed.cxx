@@ -456,12 +456,7 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
   // Set boundary conditions and flooring before communication
   // Otherwise the interpolation is potentially wrong
 
-  Nn.applyBoundary();
-  NVn.applyBoundary();
-  Pn.applyBoundary();
-
   mesh->communicate(Nn, Pn, NVn);
-
   if (!mesh->isFci()) {
     Nn.clearParallelSlices();
     Pn.clearParallelSlices();
@@ -472,22 +467,17 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
     NVn.applyParallelBoundary();
   }
 
-  // Floor after communication to also floor possible
-  // negative numbers of the interpolation
   Nn = floor(Nn, 0.0);
   Pn = floor(Pn, 0.0);
 
   // Nnlim Used where division by neutral density is needed
   Nnlim = softFloor(Nn, density_floor);
-
   Tn = Pn / Nnlim;
-  Vn = NVn / (AA * Nnlim);
+  Tn.applyBoundary();
 
-  if (!isMMS) {
-    Tn.applyBoundary();
-    Vn.applyBoundary();
-    NVn.applyBoundary();
-  }
+  Vn = NVn / (AA * Nnlim);
+  Vn.applyBoundary();
+  NVn.applyBoundary();
 
   /////////////////////////////////////////////////////
   // Parallel boundary conditions
