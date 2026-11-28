@@ -108,8 +108,8 @@ private:
   std::unique_ptr<Laplacian> inv; ///< Laplacian inversion used for preconditioning
 
   Field3D density_source, pressure_source, momentum_source; ///< External input source
-  Field3D Sn, Sp, Snv; ///< Particle, pressure and momentum source
-  Field3D sound_speed; ///< Sound speed for use with Lax flux
+  Field3D Sn, Sp, Snv;         ///< Particle, pressure and momentum source
+  Field3DParallel sound_speed; ///< Sound speed for use with Lax flux
 
   bool output_ddt; ///< Save time derivatives?
   bool diagnose;   ///< Save additional diagnostics?

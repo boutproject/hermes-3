@@ -918,19 +918,25 @@ void NeutralMixed::finally(const Options& state) {
   // Override all diffusion coefficient BCs to be zero at targets if sheath is enabled.
   // Heat fluxes through the sheath are handled by the neutral_boundary component.
   auto zero_at_boundary = [&](Field3D& f) {
-    // ydown boundary
-    if (sheath_ydown) {
-      for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
-        for (int jz = 0; jz < mesh->LocalNz; jz++) {
-          f(r.ind, mesh->ystart - 1, jz) = -f(r.ind, mesh->ystart, jz);
+    if (f.isFci()) {
+      mesh->getCoordinates()->getYBoundary().iter(
+          [&](auto& pnt) { pnt.next(f) = -pnt.current(f); });
+
+    } else {
+      // ydown boundary
+      if (sheath_ydown) {
+        for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
+          for (int jz = 0; jz < mesh->LocalNz; jz++) {
+            f(r.ind, mesh->ystart - 1, jz) = -f(r.ind, mesh->ystart, jz);
+          }
         }
       }
-    }
-    // yup boundary
-    if (sheath_yup) {
-      for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
-        for (int jz = 0; jz < mesh->LocalNz; jz++) {
-          f(r.ind, mesh->yend + 1, jz) = -f(r.ind, mesh->yend, jz);
+      // yup boundary
+      if (sheath_yup) {
+        for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
+          for (int jz = 0; jz < mesh->LocalNz; jz++) {
+            f(r.ind, mesh->yend + 1, jz) = -f(r.ind, mesh->yend, jz);
+          }
         }
       }
     }
