@@ -78,6 +78,61 @@ TEST_F(EvolveMomentumTest, Finally) {
 
 using EvolveMomentumBudgetTest = FakeMeshFixture_tmpl<10, 7, 8, false, 2, 2>;
 
+TEST_F(EvolveMomentumBudgetTest, PoloidalExBAdvectsBothMomentumSigns) {
+  static_cast<FakeMesh*>(mesh)->ix_separatrix = -1;
+  auto* coords = mesh->getCoordinates();
+  coords->setNon_uniform(false);
+  coords->setContravariantMetricTensor(
+      ContravariantMetricTensor{1.0, 1.0, 1.0, 0.0, 0.0, 0.2});
+
+  // A linear potential gives uniform ExB flow. Constant parallel velocity
+  // then requires momentum transport to be AA * V times particle transport,
+  // including for negative momentum and in both poloidal directions.
+  for (bool advect_y : {false, true}) {
+    for (BoutReal velocity : {-0.4, 0.4}) {
+      SCOPED_TRACE(advect_y);
+      SCOPED_TRACE(velocity);
+      FakeSolver solver;
+      Options options{
+          {"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
+          {"i",
+           {{"AA", 2.0}, {"charge", 1.0}, {"diagnose", true}, {"poloidal_flows", true}}}};
+      EvolveMomentum component("i", options, &solver);
+      component.declareAllSpecies(SpeciesInformation({}, {}, {"i"}, {}));
+      const Field3D density = makeField<Field3D>(
+          [advect_y](const Ind3D& i) { return 1.0 + 0.1 * (advect_y ? i.y() : i.x()); });
+      const Field3D momentum = 2.0 * velocity * density;
+      const Field3D phi = makeField<Field3D>(
+          [advect_y](const Ind3D& i) { return 0.3 * (advect_y ? i.x() : i.y()); });
+      solver.setState({{"NVi", momentum}});
+      Options state{
+          {"fastest_wave", Field3D{1.0}},
+          {"species", {{"i", {{"AA", 2.0}, {"charge", 1.0}, {"density", density}}}}}};
+      component.transform(state);
+      state["species"]["i"]["velocity"] = Field3D{velocity};
+      state["species"]["i"]["momentum"] = momentum;
+      state["fields"]["phi"] = phi;
+      component.finally(state);
+      Options output{{"Nnorm", 1.0},
+                     {"Tnorm", 1.0},
+                     {"Omega_ci", 1.0},
+                     {"Cs0", 1.0},
+                     {"rho_s0", 1.0}};
+      component.outputVars(output);
+      const Field3D exb_force = output["momentum_exb_i"].as<Field3D>();
+      const Field3D exb_work = output["momentum_work_exb_i"].as<Field3D>();
+      const BoutReal expected_force = 2.0 * velocity * (advect_y ? 0.006 : -0.006);
+      BOUT_FOR_SERIAL(i, exb_force.getRegion("RGN_NOBNDRY")) {
+        // Exclude material boundaries, which allow only outward Y flow.
+        if (i.x() > mesh->xstart && i.x() < mesh->xend && i.y() == mesh->ystart + 1) {
+          EXPECT_NEAR(exb_force[i], expected_force, 1e-12);
+          EXPECT_NEAR(exb_work[i], velocity * expected_force, 1e-12);
+        }
+      }
+    }
+  }
+}
+
 TEST_F(EvolveMomentumBudgetTest, ForceAndWorkChannelsCloseTheMomentumRate) {
   static_cast<FakeMesh*>(mesh)->ix_separatrix = -1;
   mesh->getCoordinates()->setNon_uniform(false);

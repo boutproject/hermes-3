@@ -108,12 +108,24 @@ rate over a local Z line gives a local diagnostic; rank-zero fields alone do not
 provide a full-domain integral. The `balance_*` scalar ledgers are already MPI
 reductions over the simulated domain.
 
-For the downloaded target case, start from the complete `03` restart at
-normalised time 1051 on the original 128-rank machine. The first saved deficit
-at rank-zero `(x=2,y=4)` is bracketed by 1451 and 1551; the `04` restart at 1551
-is already invalid there. Keep the baseline transport settings for this window,
-enable the diagnostics above, and save at intervals of 0.1 near the onset. The
-downloaded rank-zero restart alone cannot restart the complete domain.
+With ion total energy, set `poloidal_flows` consistently in each charged
+species section and in `[evolve_vorticity_ion_energy]`. Enabling it for density
+and momentum while disabling it for ion energy removes particles without their
+poloidal total-energy transport. Parallel momentum is signed, so its ExB
+advection must allow negative reconstructed face values.
+
+For the downloaded target case, the fresh 4A and 4C runs bracket the first
+pressure-floor deficit at rank-zero `(x=2,y=4)` by 1461 and 1471. Both have
+inconsistent poloidal settings. Start a controlled comparison from the complete
+fresh `03` restart at normalised time 1051 on the original 128-rank machine:
+set `poloidal_flows = false` in `[d+]`, `[e]` and
+`[evolve_vorticity_ion_energy]`, and use threshold zero, central weights and two
+polarisation corrections. Enable the diagnostics above and save every 10 time
+units initially, then every 0.1 near any onset. Compare a second run with the
+same settings and threshold 0.02, upwind weights. An all-true poloidal comparison
+also requires the signed-momentum fix and enables additional ion-energy and
+polarisation transport, so assess it separately. The downloaded rank-zero
+restart alone cannot restart the complete domain.
 
 At `(2,4)` and the corner `(2,2)`, compare each component's thermal source,
 momentum work, density kinetic work and `Eion_source_C`, then the signed energy
