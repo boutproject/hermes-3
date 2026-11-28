@@ -92,6 +92,10 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
 
   auto& options = alloptions[name];
 
+  isMMS = options["isMMS"]
+              .doc("Is this MMS? Turns of certain code that destroys MMS convergence!")
+              .withDefault<bool>(false);
+
   // Evolving variables e.g name is "h" or "h+"
   solver->add(Nn, std::string("N") + name);
   solver->add(Pn, std::string("P") + name);
@@ -342,30 +346,35 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
   mesh->get(density_source, std::string("N") + name + "_src");
   // Allow the user to override the source
   density_source =
-      alloptions[std::string("N") + name]["source"]
-          .doc("Source term in ddt(N" + name + std::string("). Units [m^-3/s]"))
-          .withDefault(density_source)
-      / density_norm;
+      isMMS
+          ? Field3D{0.0}
+          : alloptions[std::string("N") + name]["source"]
+                    .doc("Source term in ddt(N" + name + std::string("). Units [m^-3/s]"))
+                    .withDefault(density_source)
+                / density_norm;
 
   // Try to read the pressure source from the mesh
   // Units of Pascals per second
   pressure_source = 0.0;
   mesh->get(pressure_source, std::string("P") + name + "_src");
   // Allow the user to override the source
-  pressure_source = alloptions[std::string("P") + name]["source"]
-                        .doc(std::string("Source term in ddt(P") + name
-                             + std::string("). Units [N/m^2/s]"))
-                        .withDefault(pressure_source)
-                    / pressure_norm;
+  pressure_source = isMMS ? Field3D{0.0}
+                          : alloptions[std::string("P") + name]["source"]
+                                    .doc(std::string("Source term in ddt(P") + name
+                                         + std::string("). Units [N/m^2/s]"))
+                                    .withDefault(pressure_source)
+                                / pressure_norm;
   // Try to read the momentum source from the mesh
   momentum_source = 0.0;
   mesh->get(momentum_source, fmt::format("NV{}_src", name));
   // Allow the user to override the source
   momentum_source =
-      alloptions[fmt::format("NV{}", name)]["source"]
-          .doc(fmt::format("Source term in ddt(NV{}). Units [kg m^-2 s^-2]", name))
-          .withDefault(momentum_source)
-      / momentum_norm;
+      isMMS ? Field3D{0.0}
+            : alloptions[fmt::format("NV{}", name)]["source"]
+                      .doc(fmt::format("Source term in ddt(NV{}). Units [kg m^-2 s^-2]",
+                                       name))
+                      .withDefault(momentum_source)
+                  / momentum_norm;
   // need some normalisation convention here
 
   // Default base boundary condition definition
@@ -450,9 +459,6 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
   Nn = floor(Nn, 0.0);
   Pn = floor(Pn, 0.0);
 
-  // Nnlim Used where division by neutral density is needed
-  Nnlim = softFloor(Nn, density_floor);
-
   Nn.applyBoundary();
   NVn.applyBoundary();
   Pn.applyBoundary();
@@ -469,10 +475,13 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
     NVn.applyParallelBoundary();
   }
 
+  // Nnlim Used where division by neutral density is needed
+  Nnlim = softFloor(Nn, density_floor);
+
   Tn = Pn / Nnlim;
   Vn = NVn / (AA * Nnlim);
 
-  if (!mesh->isFci()) {
+  if (!isMMS) {
     Tn.applyBoundary();
     Vn.applyBoundary();
   }
@@ -597,7 +606,11 @@ void NeutralMixed::finally(const Options& state) {
   // Pnlim used where positivity of Pn is required
   Pnlim = softFloor(Pn, pressure_floor);
   logPnlim = log(Pnlim);
-  logPnlim.applyBoundary();
+
+  if (!isMMS) {
+    logPnlim.applyBoundary();
+  }
+
   ///////////////////////////////////////////////////////
   // Calculate cross-field diffusion from collision frequency
   //
@@ -833,8 +846,12 @@ void NeutralMixed::finally(const Options& state) {
 
   // Communicate Dnn before potentially using it to derive kappa and eta
   mesh->communicate(Dnn);
-  Dnn.clearParallelSlices();
-  Dnn.applyBoundary();
+  if (!mesh->isFci()) {
+    Dnn.clearParallelSlices();
+  }
+  if (!isMMS) {
+    Dnn.applyBoundary();
+  }
 
   // If limiters are combined, derive conduction and viscosity from Dnn
   if (combined_limiters) {
@@ -855,37 +872,45 @@ void NeutralMixed::finally(const Options& state) {
   // Apply boundary conditions
   // Note: these are defined using .setBoundary() in constructor
   mesh->communicate(kappa_n_unlimited);
-  kappa_n_unlimited.clearParallelSlices();
-  kappa_n_unlimited.applyBoundary();
 
   mesh->communicate(kappa_n_perp);
-  kappa_n_perp.clearParallelSlices();
-  kappa_n_perp.applyBoundary();
 
   mesh->communicate(kappa_n_par);
-  kappa_n_par.clearParallelSlices();
-  kappa_n_par.applyBoundary();
 
   mesh->communicate(eta_n_unlimited);
-  eta_n_unlimited.clearParallelSlices();
-  eta_n_unlimited.applyBoundary();
 
   mesh->communicate(eta_n_perp);
-  eta_n_perp.clearParallelSlices();
-  eta_n_perp.applyBoundary();
 
   mesh->communicate(eta_n_par);
-  eta_n_par.clearParallelSlices();
-  eta_n_par.applyBoundary();
+
+  if (!mesh->isFci()) {
+    kappa_n_unlimited.clearParallelSlices();
+    kappa_n_perp.clearParallelSlices();
+    kappa_n_par.clearParallelSlices();
+    eta_n_unlimited.clearParallelSlices();
+    eta_n_perp.clearParallelSlices();
+    eta_n_par.clearParallelSlices();
+  }
+
+  if (!isMMS) {
+    kappa_n_unlimited.applyBoundary();
+    kappa_n_perp.applyBoundary();
+    kappa_n_par.applyBoundary();
+    eta_n_unlimited.applyBoundary();
+    eta_n_perp.applyBoundary();
+    eta_n_par.applyBoundary();
+  }
 
   // Neutral diffusion parameters have the same boundary condition as Dnn
   DnnNn = Dnn * Nnlim;
   DnnPn = Dnn * Pnlim;
   DnnNVn = Dnn * NVn;
 
-  DnnPn.applyBoundary();
-  DnnNn.applyBoundary();
-  DnnNVn.applyBoundary();
+  if (!isMMS) {
+    DnnPn.applyBoundary();
+    DnnNn.applyBoundary();
+    DnnNVn.applyBoundary();
+  }
 
   // Hardcode sheath BCs
   // Override all diffusion coefficient BCs to be zero at targets if sheath is enabled.
