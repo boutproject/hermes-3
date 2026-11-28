@@ -486,6 +486,7 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
   if (!isMMS) {
     Tn.applyBoundary();
     Vn.applyBoundary();
+    NVn.applyBoundary();
   }
 
   /////////////////////////////////////////////////////
