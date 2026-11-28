@@ -26,9 +26,14 @@ Particle charge transport can therefore differ from the polarisation current.
 Optional poloidal transport applies the limiter to cell-centred particle
 weights; its work weight remains unscaled.
 
-`polarisation_transport_weights = central` preserves the arithmetic face
-weights. `upwind` uses the same donor for composition and per-particle thermal
-energy and momentum. Wall work always uses the local potential midpoint.
+`polarisation_transport_weights = central` preserves the arithmetic weights
+between physical cells. `upwind` uses the same donor for composition and
+per-particle thermal energy and momentum. At physical radial walls, both modes
+take the species mass fractions from the adjacent physical cell, since radial
+density guards need not be valid. These fractions are shared by particle,
+momentum and transported-energy fluxes and their saved wall ledgers. Central
+temperature and velocity weights retain their wall-midpoint values. Wall work
+always uses the local potential midpoint.
 
 Four scalars are saved even with `diagnose = false`:
 

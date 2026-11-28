@@ -165,6 +165,8 @@ TEST_F(IonEnergyDCWallTest, ZeroDensityGuardsDoNotCreateHotWallEnergyFlux) {
   }
   const Field3D flux = output["polarisation_flux_x"].as<Field3D>();
   EXPECT_GT(max(abs(flux), true), 1e-8);
+  EXPECT_TRUE(IsFieldEqual(output["polarisation_charge_mismatch"].as<Field3D>(), 0.0,
+                           "RGN_NOBNDRY", 1e-12));
   EXPECT_LT(max(abs(output["DivEpol"].as<Field3D>()), true), 1e-3);
   EXPECT_LT(max(abs(solver.getTimeDerivs()["Eion"].as<Field3D>()), true), 1e-3);
 }
@@ -1423,7 +1425,10 @@ TEST_F(EvolveVorticityIonEnergyTest, ConservativeTransportMatchesFaceBalances) {
   for (bool core : {true, false}) {
     static_cast<FakeMesh*>(mesh)->ix_separatrix = core ? 1000000 : 0;
     for (const auto* weights : {"central", "upwind"}) {
-      for (BoutReal threshold : {0.0, 1e-5, 0.02}) {
+      for (const auto& [threshold, zero_density_guards] :
+           {std::tuple{0.0, false}, std::tuple{1e-5, false}, std::tuple{0.02, false},
+            std::tuple{0.0, true}, std::tuple{1e-5, true}, std::tuple{0.02, true}}) {
+        SCOPED_TRACE(zero_density_guards);
         SCOPED_TRACE(std::string{weights} + "/" + std::to_string(threshold));
         FakeSolver solver;
         auto options = makeOptions();
@@ -1438,6 +1443,11 @@ TEST_F(EvolveVorticityIonEnergyTest, ConservativeTransportMatchesFaceBalances) {
           auto& species = state["species"][name];
           const BoutReal mass = species["AA"].as<BoutReal>();
           const Field3D n = makeField<Field3D>([&](const Ind3D& i) {
+            // Recovery only requires interior density. Reproduce unavailable
+            // radial density and mass-density guards as in production runs.
+            if (zero_density_guards && (i.x() < mesh->xstart || i.x() > mesh->xend)) {
+              return 0.0;
+            }
             const int x = std::clamp(i.x(), mesh->xstart, mesh->xend);
             return (mass == 2.0 ? 0.001 : 0.0004)
                    + 0.02 * SQ(x - mesh->xstart) * (1.0 + 0.2 * cos(TWOPI * i.z() / nz));
@@ -1453,10 +1463,11 @@ TEST_F(EvolveVorticityIonEnergyTest, ConservativeTransportMatchesFaceBalances) {
           species["momentum"] = mass * n * v;
           rho += mass * n;
         }
+        const Field3D rho_floor = floor(rho, 1.5e-7);
         for (const auto* name : {"d+", "he++"}) {
           const auto& species = state["species"][name];
           thermal +=
-              species["AA"].as<BoutReal>() / species["charge"].as<BoutReal>() / rho
+              species["AA"].as<BoutReal>() / species["charge"].as<BoutReal>() / rho_floor
               * (1.5 * species["pressure"].as<Field3D>()
                  + 0.5 * species["AA"].as<BoutReal>() * species["density"].as<Field3D>()
                        * SQ(species["velocity"].as<Field3D>()));
@@ -1495,7 +1506,7 @@ TEST_F(EvolveVorticityIonEnergyTest, ConservativeTransportMatchesFaceBalances) {
           const BoutReal limit =
               threshold == 0.0 ? 1.0
                                : r / (r + 1.5 * threshold * exp(-r / (1.5 * threshold)));
-          const BoutReal w = std::string{weights} == "upwind"
+          const BoutReal w = wall || std::string{weights} == "upwind"
                                  ? weight[donor]
                                  : 0.5 * (weight[left] + weight[right]);
           return current * limit * w;
@@ -1520,14 +1531,16 @@ TEST_F(EvolveVorticityIonEnergyTest, ConservativeTransportMatchesFaceBalances) {
           const auto& species = state["species"][name];
           const BoutReal coefficient =
               species["AA"].as<BoutReal>() / species["charge"].as<BoutReal>();
-          const Field3D weight = coefficient * species["density"].as<Field3D>() / rho;
+          const Field3D weight =
+              coefficient * species["density"].as<Field3D>() / rho_floor;
           const Field3D density_source =
               species["polarisation_density_source"].as<Field3D>();
           EXPECT_TRUE(IsFieldEqual(density_source, Field3D{-expected(weight)},
                                    "RGN_NOBNDRY", 1e-12));
           EXPECT_TRUE(IsFieldEqual(
               species["polarisation_momentum_source"].as<Field3D>(),
-              Field3D{-expected(coefficient * species["momentum"].as<Field3D>() / rho)},
+              Field3D{
+                  -expected(coefficient * species["momentum"].as<Field3D>() / rho_floor)},
               "RGN_NOBNDRY", 1e-12));
           mismatch += species["charge"].as<BoutReal>() * density_source;
           BoutReal wall_total = 0.0;
@@ -1595,6 +1608,105 @@ TEST_F(EvolveVorticityIonEnergyTest, ConservativeTransportMatchesFaceBalances) {
           EXPECT_GT(output["polarisation_charge_mismatch_rel"].as<BoutReal>(), 0.01);
           EXPECT_GT(output["polarisation_limiter_volume_fraction"].as<BoutReal>(), 0.0);
           EXPECT_LT(output["polarisation_limiter_volume_fraction"].as<BoutReal>(), 1.0);
+        }
+        for (const auto* name : {"d+", "he++"}) {
+          const Field3D density = state["species"][name]["density"].as<Field3D>();
+          for (const auto& i : density.getRegion("RGN_NOY")) {
+            if (zero_density_guards && (i.x() < mesh->xstart || i.x() > mesh->xend)) {
+              EXPECT_EQ(density[i], 0.0); // Transport must preserve density inputs.
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_F(EvolveVorticityIonEnergyTest,
+       CentralWallCompositionPreservesMidpointWorkAndTransport) {
+  FakeSolver solver;
+  auto options = makeOptions();
+  options["test"]["type"] = "evolve_vorticity_ion_energy";
+  options["polarisation_drift"]["polarisation_transport_weights"] = "central";
+  PolarisationDrift component("polarisation_drift", options, &solver);
+  component.declareAllSpecies(SpeciesInformation({"e"}, {}, {"d+", "he++"}, {}));
+  auto state = makeState();
+  const auto radial_guards = [](const Ind3D& i) {
+    return i.x() < mesh->xstart || i.x() > mesh->xend;
+  };
+  Field3D rho{0.0};
+  for (const auto* name : {"d+", "he++"}) {
+    auto& species = state["species"][name];
+    const bool deuterium = std::string{name} == "d+";
+    const Field3D density = makeField<Field3D>([&](const Ind3D& i) {
+      return radial_guards(i) ? 0.0 : (deuterium ? 0.5 : 0.25);
+    });
+    const Field3D temperature = makeField<Field3D>([&](const Ind3D& i) {
+      return (deuterium ? 0.8 : 1.2) + (radial_guards(i) ? 0.8 : 0.0);
+    });
+    const Field3D velocity = makeField<Field3D>([&](const Ind3D& i) {
+      return (deuterium ? 0.2 : -0.1) + (radial_guards(i) ? 0.4 : 0.0);
+    });
+    const BoutReal mass = species["AA"].as<BoutReal>();
+    species["density"] = density;
+    species["pressure"] = density * temperature;
+    species["temperature"] = temperature;
+    species["velocity"] = velocity;
+    species["momentum"] = mass * density * velocity;
+    rho += mass * density;
+  }
+  // Pure wall currents: chi is zero because the supplied currents cancel.
+  const Field3D current = makeField<Field3D>([](const Ind3D& i) {
+    return i.x() == mesh->xstart - 1 ? -0.03 : (i.x() == mesh->xend ? 0.05 : 0.0);
+  });
+  const bout::ion_energy::XZFaceFluxes reynolds{-current, Field3D{0.0}};
+  auto& fields = state["fields"];
+  fields["phi"] =
+      makeField<Field3D>([&](const Ind3D& i) { return radial_guards(i) ? 6.0 : 2.0; });
+  fields["ion_pressure_potential"] =
+      makeField<Field3D>([&](const Ind3D& i) { return radial_guards(i) ? 3.0 : 1.0; });
+  fields["vorticity"] = Field3D{0.0};
+  fields["ion_boussinesq_coefficient"] = Coordinates::FieldMetric{1.5};
+  fields["ion_mass_density"] = rho;
+  fields["ion_reynolds_x"] = reynolds.x;
+  fields["ion_reynolds_z"] = reynolds.z;
+  fields["DivJReynolds"] = bout::ion_energy::divergence(reynolds);
+  fields["DivJdia"] = -bout::ion_energy::divergence(reynolds);
+  fields["ion_wall_rate"] = Field3D{0.0};
+  component.transform(state);
+  Options output{{"Nnorm", 1.0}, {"Tnorm", 1.0}, {"Omega_ci", 1.0}, {"rho_s0", 1.0}};
+  component.outputVars(output);
+  EXPECT_TRUE(IsFieldEqual(output["polarisation_charge_mismatch"].as<Field3D>(), 0.0,
+                           "RGN_NOBNDRY", 1e-12));
+  // Each ion carries half the mass fraction. Midpoint temperatures are 1.2
+  // and 1.6; midpoint velocities are 0.4 and 0.1. The current work is 4 + 2.
+  constexpr BoutReal work = 6.0;
+  constexpr BoutReal thermal = 1.5;
+  constexpr BoutReal kinetic = 0.085;
+  const auto* coord = mesh->getCoordinates();
+  for (int x : {mesh->xstart - 1, mesh->xend}) {
+    const bool inner = x == mesh->xstart - 1;
+    const int cell = inner ? x + 1 : x;
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      for (int z = 0; z < nz; ++z) {
+        const BoutReal volume = coord->J()(cell, y, z) * coord->dx()(cell, y, z)
+                                * coord->dy()(cell, y, z) * coord->dz()(cell, y, z);
+        const BoutReal outward_rate = (inner ? -1.0 : 1.0) * current(x, y, z) / volume;
+        EXPECT_NEAR(output["polarisation_wall_work_weight"].as<Field3D>()(x, y, z), work,
+                    1e-12);
+        EXPECT_NEAR(output["polarisation_wall_thermal_weight"].as<Field3D>()(x, y, z),
+                    thermal + kinetic, 1e-12);
+        EXPECT_NEAR(output["polarisation_wall_energy_weight"].as<Field3D>()(x, y, z),
+                    work + thermal + kinetic, 1e-12);
+        EXPECT_NEAR(output["DivEpol"].as<Field3D>()(cell, y, z),
+                    outward_rate * (work + thermal + kinetic), 1e-12);
+        for (const auto* name : {"d+", "he++"}) {
+          const auto& species = state["species"][name];
+          const bool deuterium = std::string{name} == "d+";
+          EXPECT_NEAR(species["polarisation_density_source"].as<Field3D>()(cell, y, z),
+                      -outward_rate * (deuterium ? 0.5 : 0.25), 1e-12);
+          EXPECT_NEAR(species["polarisation_momentum_source"].as<Field3D>()(cell, y, z),
+                      -outward_rate * (deuterium ? 0.4 : 0.1), 1e-12);
         }
       }
     }

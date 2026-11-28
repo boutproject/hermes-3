@@ -822,8 +822,8 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
     }
     return result;
   };
-  // Energy, momentum and particles carried through a radial wall use the local
-  // wall-face state. Neumann guards make these values equal to the adjacent cell.
+  // Wall composition uses the adjacent physical cell: density guards need not
+  // be valid. Temperature and velocity retain their selected wall interpolation.
   // Work uses the local Phi midpoint, including conducting-wall pressure work.
   const auto midpoint = [](const Field3D& value, int x, int y, int z) {
     return 0.5 * (value(x, y, z) + value(x + 1, y, z));
@@ -848,7 +848,7 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
       for (int y = mesh->ystart; y <= mesh->yend; ++y) {
         for (int z = 0; z < mesh->LocalNz; ++z) {
           const BoutReal revised =
-              prescribed ? (*prescribed)(x, y, z) : wallValue(weight, x, y, z);
+              prescribed ? (*prescribed)(x, y, z) : weight(cell, y, z);
           const BoutReal volume = coord->J()(cell, y, z) * coord->dx()(cell, y, z)
                                   * coord->dy()(cell, y, z) * coord->dz()(cell, y, z);
           result(cell, y, z) += (inner ? -1.0 : 1.0) * particle_flux.x(x, y, z)
@@ -892,13 +892,8 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
   mass_density = floor(mass_density, average_atomic_mass * density_floor);
   const auto wallFraction = [&](const Field3D& density, BoutReal mass, int x, int y,
                                 int z) {
-    if (upwind) {
-      const int donor = xDonor(x, y, z);
-      return mass * density(donor, y, z) / mass_density(donor, y, z);
-    }
-    return 0.5
-           * (mass * density(x, y, z) / mass_density(x, y, z)
-              + mass * density(x + 1, y, z) / mass_density(x + 1, y, z));
+    const int cell = xDonor(x, y, z);
+    return mass * density(cell, y, z) / mass_density(cell, y, z);
   };
   // The pressure potential uses the same reference mass normalisation as Phi
   // and K_perp. Transporting work as Phi Jpol keeps the local thermal/kinetic
@@ -926,11 +921,12 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
       if (mesh->periodicX || (inner && !mesh->firstX()) || (!inner && !mesh->lastX())) {
         continue;
       }
+      const int cell = inner ? x + 1 : x;
       for (int y = mesh->ystart; y <= mesh->yend; ++y) {
         for (int z = mesh->zstart; z <= mesh->zend; ++z) {
           balance.add(quantity, radialTerm(inner),
                       (inner ? -1.0 : 1.0) * particle_flux.x(x, y, z)
-                          * wallValue(particle_weight, x, y, z));
+                          * particle_weight(cell, y, z));
         }
       }
     }
