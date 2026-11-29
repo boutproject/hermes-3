@@ -11,6 +11,13 @@ and the final inner-wall density with the limiter off and on. It also checks
 optional output fields, central and upwind weights, and independence of radial
 MPI decomposition and diagnostic output settings.
 
+A short poloidal case enables only the ion-energy component's poloidal flag,
+which also enables poloidal conservative polarisation transport. Its density
+profile leaves the central limiter active on some ranks and inactive on others.
+It must save both the initial and advanced states, and agree between one rank,
+two ranks split in X or Y, and four ranks split in both directions. This catches
+MPI hangs caused by selecting different energy-flux paths on different ranks.
+
 ```sh
 PYTHONPATH=external/xhermes python tests/integrated/polarisation-density-limit/runtest \
   --exe build/hermes-3 --output-root build/polarisation-runs

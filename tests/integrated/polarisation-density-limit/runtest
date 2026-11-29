@@ -219,4 +219,60 @@ for name in (
 ):
     np.testing.assert_allclose(limited[name], other[name], rtol=0, atol=1e-10)
 wall_run("wall-upwind", 0.02, weights="upwind")
+
+# A central limiter can be active on only some ranks. Poloidal divergences
+# communicate, so the combined/split energy branch must be selected globally.
+# Exercise both X and Y neighbours, including the ion-energy-only flag that
+# also enables poloidal conservative polarisation transport.
+poloidal_states = {}
+for nproc, nxpe in ((1, 1), (2, 2), (2, 1), (4, 2)):
+    ds = read(
+        launch(
+            args,
+            f"poloidal-mixed-{nproc}-{nxpe}",
+            HERE / "data/BOUT.inp",
+            [
+                f"NXPE={nxpe}",
+                "mesh:ny=8",
+                "mesh:Btxy=0.1",
+                "mesh:Bxy=sqrt(mesh:Bpxy^2+mesh:Btxy^2)",
+                "solver:nout=1",
+                "solver:output_step=1e-6",
+                "evolve_vorticity_ion_energy:poloidal_flows=true",
+                "polarisation_drift:polarisation_density_threshold=0.001",
+                "initial:nd=0.0005+0.5*(x^4+(y/(2*pi))^4)",
+                "Vort:function=0.001*sin(z)*sin(pi*x)^2*cos(y)",
+            ],
+            nproc=nproc,
+        )
+    )
+    check_outputs(ds, True)
+    assert ds.sizes["t"] == 2, (nproc, nxpe, "initial and advanced outputs")
+    assert np.isfinite(ds.Eion).all()
+    rho = (2 * ds["Nd+"] + 3 * ds.Nimpurity).isel(t=0)
+    threshold = 1.75 * 0.001  # reference atomic mass times density threshold
+    limiter = rho / (rho + threshold * np.exp(-rho / threshold))
+    assert bool((limiter < 1).any()) and bool((limiter == 1).any())
+    if nproc > 1:
+        # Confirm that this decomposition exercises different rank-local
+        # choices, rather than just different cells on every rank.
+        local_activity = [
+            bool((block < 1).any())
+            for xblock in np.array_split(limiter.transpose("x", "y", "z"), nxpe, axis=0)
+            for block in np.array_split(xblock, nproc // nxpe, axis=1)
+        ]
+        assert set(local_activity) == {False, True}, (nproc, nxpe, local_activity)
+    poloidal_states[nproc, nxpe] = ds
+for decomposition, ds in poloidal_states.items():
+    for name in (*fields, "DivEpol", "DivEpol_work", "DivEpol_transport"):
+        np.testing.assert_allclose(
+            ds[name],
+            poloidal_states[1, 1][name],
+            rtol=1e-10,
+            atol=1e-10,
+            err_msg=f"poloidal {decomposition}: {name}",
+        )
+print(
+    "Poloidal transport with mixed limiter activity is independent of X/Y decomposition"
+)
 print("Transport regression, wall conservation, positivity and output checks passed")

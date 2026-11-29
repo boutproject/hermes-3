@@ -789,6 +789,14 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
                               && particle_flux.z[i] == polarisation_flux.z[i]
                               && (!poloidal_flows || limiter[i] == 1.0);
   }
+  if (poloidal_flows && !upwind && polarisation_density_threshold > 0.0) {
+    // The combined and split energy paths call divPol a different number of
+    // times. Its poloidal operator communicates, so every rank must select the
+    // same path even when the limiter only changes fluxes on some ranks.
+    int unchanged = unchanged_particle_flux ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &unchanged, 1, MPI_INT, MPI_MIN, BoutComm::get());
+    unchanged_particle_flux = unchanged != 0;
+  }
   const auto particleDivergence = [&](const bout::ion_energy::XZFaceFluxes& flux,
                                       const Field3D& weight) {
     if (!upwind) {

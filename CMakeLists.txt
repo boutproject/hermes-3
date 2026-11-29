@@ -463,7 +463,7 @@ if(HERMES_TESTS)
         --exe
         $<TARGET_FILE:${PROJECT_NAME}>)
       set_tests_properties(
-        polarisation-density-limit PROPERTIES PROCESSORS 2 TIMEOUT 300 LABELS
+        polarisation-density-limit PROPERTIES PROCESSORS 4 TIMEOUT 300 LABELS
                                               "integration;energy;ci")
       if(HERMES_ION_ENERGY_MMS)
         hermes_add_integrated_test(
