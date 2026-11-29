@@ -97,6 +97,8 @@ private:
   std::string chi_solver;
   std::unique_ptr<FVLaplaceXZ> chiFVSolver;
   BoutReal chi_residual{0.0};
+  BoutReal chi_atol{1e-10}, chi_rtol{1e-8}, chi_accept_factor{100};
+  int chi_cap_hits{0}, chi_rhs_fails{0};
   Field3D chi{0.0}, DivJpol, DivEpol;
   Field3D DivEpol_work, DivEpol_transport, DivEpol_phi_work, DivEpol_psi_work;
   Field3D charge_mismatch, limiter;
@@ -104,7 +106,7 @@ private:
   bout::ion_energy::XZFaceFluxes polarisation_flux;
   std::vector<BoutReal> wall_rate_inner, wall_rate_outer;
   void transformConservative(GuardedOptions& state);
-  void solveConservativePotential(const Field3D& rhs);
+  void solveConservativePotential(const Field3D& rhs, const Field3D& surviving_current);
   void outputConservative(Options& state);
   std::unique_ptr<Laplacian> phiSolver; // Laplacian solver in X-Z
 

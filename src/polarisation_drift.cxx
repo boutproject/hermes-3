@@ -2,6 +2,7 @@
 #include "../include/component.hxx"
 #include "../include/guarded_options.hxx"
 #include "../include/hermes_utils.hxx"
+#include "../include/lagged_max.hxx"
 #include "../include/permissions.hxx"
 
 #include <bout/bout_types.hxx>
@@ -112,6 +113,21 @@ PolarisationDrift::PolarisationDrift(std::string name, Options& alloptions,
             .withDefault(chi_solver == "fv" ? 0 : 10);
     if (polarisation_corrections < 0) {
       throw BoutException("polarisation_corrections must be >= 0");
+    }
+    chi_atol = options["chi_atol"]
+                   .doc("Absolute normalised FV chi residual tolerance")
+                   .withDefault(1e-10);
+    chi_rtol = options["chi_rtol"]
+                   .doc("Chi residual tolerance relative to the surviving current")
+                   .withDefault(1e-8);
+    chi_accept_factor = options["chi_accept_factor"]
+                            .doc("Accept spectral chi cap errors up to this tolerance "
+                                 "multiple; inf always accepts")
+                            .withDefault(100.0);
+    if (!std::isfinite(chi_atol) || chi_atol <= 0 || !std::isfinite(chi_rtol)
+        || chi_rtol < 0 || std::isnan(chi_accept_factor) || chi_accept_factor < 1) {
+      throw BoutException("Chi refinement requires finite chi_atol > 0, chi_rtol >= 0 "
+                          "and chi_accept_factor >= 1 (or inf)");
     }
     auto& laplacian = options["laplacian"];
     if (!radial_model.walls && laplacian.getChildren().empty()) {
@@ -645,7 +661,8 @@ Field3D bout::ion_energy::fixedPolarisationPotential(
   return chi;
 }
 
-void PolarisationDrift::solveConservativePotential(const Field3D& rhs) {
+void PolarisationDrift::solveConservativePotential(const Field3D& rhs,
+                                                   const Field3D& surviving_current) {
   if (mesh->periodicX) {
     // Each perpendicular plane has a constant null mode. A parallel-current
     // source with a nonzero volume-weighted mean cannot be inverted here.
@@ -693,12 +710,64 @@ void PolarisationDrift::solveConservativePotential(const Field3D& rhs) {
         chi, radial_model.chi_ac, radial_model.walls ? &wall_rate_inner : nullptr,
         radial_model.walls ? &wall_rate_outer : nullptr);
   } else {
-    chi = bout::ion_energy::fixedPolarisationPotential(
-        boussinesq_coeff, rhs, *phiSolver, polarisation_corrections, radial_model.chi_ac,
-        radial_model.walls ? &wall_rate_inner : nullptr,
-        radial_model.walls ? &wall_rate_outer : nullptr);
+    const BoutReal tolerance = chi_atol + chi_rtol * max(abs(surviving_current), true);
+    LaggedMax<1> convergence;
+    std::array<BoutReal, 1> local_error{};
+    bool converged = false;
+    chi = zeroFrom(rhs);
+    chi_iterations = 0;
+    const auto apply_boundary = [&]() {
+      mesh->communicate(chi);
+      bout::ion_energy::applyPolarisationBoundary(
+          chi, radial_model.chi_ac, radial_model.walls ? &wall_rate_inner : nullptr,
+          radial_model.walls ? &wall_rate_outer : nullptr);
+    };
+    try {
+      apply_boundary();
+      auxiliary_residual =
+          rhs - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, chi);
+      for (int solve = 0; solve <= polarisation_corrections; ++solve) {
+        Field3D residual = zeroFrom(rhs);
+        BOUT_FOR(i, residual.getRegion("RGN_NOBNDRY")) {
+          residual[i] = auxiliary_residual[i] / boussinesq_coeff[i];
+        }
+        const auto approximate = phiSolver->solve(residual, zeroFrom(chi));
+        Field3D correction = zeroFrom(chi);
+        BOUT_FOR(i, correction.getRegion("RGN_NOY")) { correction[i] = approximate[i]; }
+        mesh->communicate(correction);
+        chi += correction;
+        ++chi_iterations;
+        apply_boundary();
+        auxiliary_residual =
+            rhs - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, chi);
+        local_error[0] = max(abs(auxiliary_residual), false) / tolerance;
+        if (convergence.previousConverged()) {
+          converged = true;
+          break;
+        }
+        convergence.start(local_error);
+      }
+    } catch (...) {
+      convergence.wait();
+      throw;
+    }
+    convergence.wait();
+    if (!converged) {
+      const BoutReal error = convergence.reduceCurrent(local_error)[0];
+      if (error <= chi_accept_factor) {
+        ++chi_cap_hits;
+      } else {
+        ++chi_rhs_fails;
+        chi_residual = error * tolerance;
+        throw BoutRhsFail("Spectral chi did not converge in {} solves: normalised "
+                          "residual {} (acceptance factor {})",
+                          chi_iterations, error, chi_accept_factor);
+      }
+    }
   }
-  chi_iterations = 1 + polarisation_corrections;
+  if (chiFVSolver) {
+    chi_iterations = 1 + polarisation_corrections;
+  }
 
   // Diagnostic only: residual against the finite-volume operator
   auxiliary_residual = rhs - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, chi);
@@ -770,7 +839,7 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
       current_rhs += GET_NOBOUNDARY(Field3D, fields[optional]);
     }
   }
-  solveConservativePotential(current_rhs);
+  solveConservativePotential(current_rhs, current_rhs - DivJReynolds);
 
   // Use the same geometric chi currents as the residual, including wall faces.
   const auto chi_faces = bout::ion_energy::perpendicularFaces(boussinesq_coeff, chi);
