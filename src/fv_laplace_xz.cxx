@@ -1,13 +1,20 @@
 #include "fv_laplace_xz.hxx"
 
+#include "evolve_vorticity_ion_energy.hxx"
 #include <bout/boutcomm.hxx>
 #include <bout/boutexception.hxx>
+#include <bout/constants.hxx>
 #include <bout/coordinates.hxx>
+#include <bout/fft.hxx>
+#include <bout/invert_laplace.hxx>
 #include <bout/mesh.hxx>
+#include <bout/output.hxx>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <vector>
 
 void validateFVLaplaceXZ(const Field3D& coefficient) {
   auto* mesh = coefficient.getMesh();
@@ -53,4 +60,184 @@ void validateFVLaplaceXZ(const Field3D& coefficient) {
                         "with adjacent guards; invalid {}",
                         factors[global_invalid]);
   }
+}
+
+namespace {
+BoutReal guardSign(int flags, int k) {
+  return (flags & (k == 0 ? INVERT_DC_GRAD : INVERT_AC_GRAD)) ? 1.0 : -1.0;
+}
+} // namespace
+
+FVLaplaceXZ::FVLaplaceXZ(const Field3D& coefficient, int inner_flags, int outer_flags)
+    : mesh(coefficient.getMesh()), coefficient(copy(coefficient)),
+      inner_flags(inner_flags), outer_flags(outer_flags),
+      nx(mesh->xend - mesh->xstart + 1), ny(mesh->yend - mesh->ystart + 1),
+      modes(mesh->LocalNz / 2 + 1) {
+  validateFVLaplaceXZ(coefficient);
+  radial_solver.setup(mesh->getXcomm(), nx);
+  radial_solver.setPeriodic(mesh->periodicX);
+  assemble();
+
+  Field3D probe = zeroFrom(coefficient);
+  for (const auto& i : probe.getRegion("RGN_NOBNDRY")) {
+    // Stateless integer mixing gives the same probe on every decomposition.
+    uint64_t hash = 1 + mesh->getGlobalXIndex(i.x())
+                    + 104729ULL * mesh->getGlobalYIndex(i.y()) + 15485863ULL * i.z();
+    hash = (hash ^ (hash >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    hash = (hash ^ (hash >> 27)) * 0x94d049bb133111ebULL;
+    probe[i] =
+        static_cast<BoutReal>((hash ^ (hash >> 31)) >> 11) / 9007199254740992.0 - 0.5;
+  }
+  applyBoundary(probe);
+  const auto rhs = bout::ion_energy::Div_a_Grad_perp_XZ(coefficient, probe);
+  const auto recovered = solve(rhs);
+  const auto residual =
+      rhs - bout::ion_energy::Div_a_Grad_perp_XZ(coefficient, recovered);
+  std::array<BoutReal, 2> local{max(abs(residual), false), max(abs(rhs), false)},
+      global{};
+  MPI_Allreduce(local.data(), global.data(), 2, MPI_DOUBLE, MPI_MAX, BoutComm::get());
+  self_check_residual =
+      global[0] / std::max(global[1], std::numeric_limits<BoutReal>::min());
+  output.write("FV X-Z startup self-check relative residual: {:e}\n",
+               self_check_residual);
+  if (!std::isfinite(self_check_residual) || self_check_residual > 1e-10) {
+    throw BoutException("FV X-Z startup self-check failed: relative residual {} > 1e-10",
+                        self_check_residual);
+  }
+}
+
+void FVLaplaceXZ::assemble() {
+  lower.reallocate(ny * modes, nx);
+  diagonal.reallocate(ny * modes, nx);
+  upper.reallocate(ny * modes, nx);
+  row_scale.reallocate(ny * modes, nx);
+  const auto* coord = coefficient.getCoordinates();
+  const auto xface = [&](int x, int y) {
+    return 0.5 * (coefficient(x, y, 0) + coefficient(x + 1, y, 0))
+           * (coord->J()(x, y, 0) * coord->g11()(x, y, 0) * coord->dz()(x, y, 0)
+              + coord->J()(x + 1, y, 0) * coord->g11()(x + 1, y, 0)
+                    * coord->dz()(x + 1, y, 0))
+           / (coord->dx()(x, y, 0) + coord->dx()(x + 1, y, 0)) * coord->dy()(x, y, 0);
+  };
+  const auto corner = [&](int x, int y) {
+    return 0.25 * (coefficient(x, y, 0) + coefficient(x + 1, y, 0))
+           * (coord->J()(x, y, 0) * coord->g13()(x, y, 0)
+              + coord->J()(x + 1, y, 0) * coord->g13()(x + 1, y, 0));
+  };
+  for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+    for (int k = 0; k < modes; ++k) {
+      const int system = (y - mesh->ystart) * modes + k;
+      const BoutReal theta = 2 * PI * k / mesh->LocalNz;
+      // sin(pi) is mathematically zero: keep the Nyquist matrix real.
+      const dcomplex derivative(0, (2 * k == mesh->LocalNz) ? 0 : std::sin(theta));
+      for (int x = mesh->xstart; x <= mesh->xend; ++x) {
+        const int row = x - mesh->xstart;
+        const BoutReal dy = coord->dy()(x, y, 0), dym = coord->dy()(x - 1, y, 0);
+        const BoutReal km = xface(x - 1, y), kp = xface(x, y);
+        const BoutReal qm = corner(x - 1, y), qp = corner(x, y);
+        const BoutReal kz = coefficient(x, y, 0) * coord->J()(x, y, 0)
+                            * coord->g33()(x, y, 0) * coord->dx()(x, y, 0)
+                            / coord->dz()(x, y, 0) * dy;
+        dcomplex a = km - 0.5 * derivative * qm * (dy + dym);
+        dcomplex b = -(km + kp) - 4 * kz * SQ(std::sin(theta / 2))
+                     + 0.5 * derivative * qm * (dy - dym);
+        dcomplex c = kp + derivative * qp * dy;
+        if (!mesh->periodicX && mesh->firstX() && row == 0) {
+          b += guardSign(inner_flags, k) * a;
+          a = 0;
+        }
+        if (!mesh->periodicX && mesh->lastX() && row == nx - 1) {
+          b += guardSign(outer_flags, k) * c;
+          c = 0;
+        }
+        // Pin one DC cell to remove the periodic constant nullspace. The
+        // omitted equation follows from compatibility of the volume sum.
+        if (mesh->periodicX && mesh->firstX() && row == 0 && k == 0) {
+          a = c = 0;
+          b = 1;
+        }
+        const BoutReal scale = std::abs(b);
+        lower(system, row) = a / scale;
+        diagonal(system, row) = b / scale;
+        upper(system, row) = c / scale;
+        row_scale(system, row) = coord->J()(x, y, 0) * coord->dx()(x, y, 0) * dy
+                                 * coord->dz()(x, y, 0) / scale;
+      }
+    }
+  }
+  radial_solver.setCoefs(lower, diagonal, upper);
+}
+
+void FVLaplaceXZ::applyBoundary(Field3D& field) const {
+  mesh->communicate(field);
+  if (mesh->periodicX) {
+    return;
+  }
+  Array<dcomplex> spectrum(modes);
+  for (int side = 0; side < 2; ++side) {
+    if (side == 0 ? !mesh->firstX() : !mesh->lastX()) {
+      continue;
+    }
+    const int x = side == 0 ? mesh->xstart : mesh->xend;
+    const int guard = side == 0 ? x - 1 : x + 1;
+    const int flags = side == 0 ? inner_flags : outer_flags;
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      bout::fft::rfft(&field(x, y, 0), mesh->LocalNz, std::begin(spectrum));
+      for (int k = 0; k < modes; ++k) {
+        spectrum[k] *= guardSign(flags, k);
+      }
+      bout::fft::irfft(std::begin(spectrum), mesh->LocalNz, &field(guard, y, 0));
+      for (int layer = 2; layer <= (side == 0 ? mesh->xstart : mesh->LocalNx - 1 - x);
+           ++layer) {
+        for (int z = 0; z < mesh->LocalNz; ++z) {
+          field(x + (side == 0 ? -layer : layer), y, z) = field(guard, y, z);
+        }
+      }
+    }
+  }
+}
+
+Field3D FVLaplaceXZ::solve(const Field3D& rhs) {
+  Matrix<dcomplex> transformed(ny * modes, nx), solution(ny * modes, nx);
+  Array<dcomplex> spectrum(modes);
+  for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+    for (int x = mesh->xstart; x <= mesh->xend; ++x) {
+      bout::fft::rfft(&rhs(x, y, 0), mesh->LocalNz, std::begin(spectrum));
+      for (int k = 0; k < modes; ++k) {
+        const int system = (y - mesh->ystart) * modes + k, row = x - mesh->xstart;
+        transformed(system, row) = spectrum[k] * row_scale(system, row);
+        if (mesh->periodicX && mesh->firstX() && row == 0 && k == 0) {
+          transformed(system, row) = 0;
+        }
+      }
+    }
+  }
+  radial_solver.solve(transformed, solution);
+  if (mesh->periodicX) {
+    std::vector<BoutReal> local(ny + 1, 0), global(ny + 1, 0);
+    local[ny] = nx;
+    for (int y = 0; y < ny; ++y) {
+      for (int row = 0; row < nx; ++row) {
+        local[y] += solution(y * modes, row).real();
+      }
+    }
+    MPI_Allreduce(local.data(), global.data(), ny + 1, MPI_DOUBLE, MPI_SUM,
+                  mesh->getXcomm());
+    for (int y = 0; y < ny; ++y) {
+      for (int row = 0; row < nx; ++row) {
+        solution(y * modes, row) -= global[y] / global[ny];
+      }
+    }
+  }
+  Field3D result = zeroFrom(rhs);
+  for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+    for (int x = mesh->xstart; x <= mesh->xend; ++x) {
+      for (int k = 0; k < modes; ++k) {
+        spectrum[k] = solution((y - mesh->ystart) * modes + k, x - mesh->xstart);
+      }
+      bout::fft::irfft(std::begin(spectrum), mesh->LocalNz, &result(x, y, 0));
+    }
+  }
+  applyBoundary(result);
+  return result;
 }
