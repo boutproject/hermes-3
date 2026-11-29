@@ -949,6 +949,16 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
   vort_atol = options["vort_atol"]
                   .doc("Absolute tolerance on the normalised forward vorticity residual")
                   .withDefault(1e-10);
+  phi_accept_factor = options["phi_accept_factor"]
+                          .doc("Accept recovery cap errors up to this multiple of "
+                               "tolerance; inf always accepts, 1 requires tolerance")
+                          .withDefault(100.0);
+  if (phi_max_iterations < 1 || !std::isfinite(phi_atol) || phi_atol <= 0
+      || !std::isfinite(phi_rtol) || phi_rtol <= 0 || !std::isfinite(vort_atol)
+      || vort_atol <= 0 || std::isnan(phi_accept_factor) || phi_accept_factor < 1) {
+    throw BoutException("Potential recovery requires phi_max_iterations >= 1, finite "
+                        "positive tolerances and phi_accept_factor >= 1 (or inf)");
+  }
 
   phi_reset_initial_guess = options["phi_reset_initial_guess"]
                                 .doc("Reset the initial phi guess to the last output "
@@ -1153,14 +1163,20 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
     throw;
   }
   convergence.wait();
+  phi_iterations = std::min(iteration, phi_max_iterations);
+  phi_iterations_max = std::max(phi_iterations_max, phi_iterations);
   if (!converged) {
     iteration = phi_max_iterations;
     const auto global_errors = convergence.reduceCurrent(local_errors);
-    if (LaggedMax<3>::maximum(global_errors) > 1) {
-      throw BoutException("Potential recovery did not converge in {} iterations: "
-                          "normalised phi, psi, vorticity errors {}, {}, {}",
-                          iteration, global_errors[0], global_errors[1],
-                          global_errors[2]);
+    const BoutReal error = LaggedMax<3>::maximum(global_errors);
+    phi_cap_error_max = std::max(phi_cap_error_max, error);
+    if (error <= phi_accept_factor) {
+      ++phi_cap_hits;
+    } else {
+      ++phi_rhs_fails;
+      throw BoutRhsFail("Potential recovery did not converge in {} iterations: "
+                        "normalised phi, psi, vorticity errors {}, {}, {}",
+                        iteration, global_errors[0], global_errors[1], global_errors[2]);
     }
   }
   phi_iterations = iteration;

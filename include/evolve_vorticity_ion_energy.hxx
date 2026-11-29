@@ -232,8 +232,10 @@ private:
   Field3D ion_KE_perp_guess{0.0}; ///< K⊥ at the last output state
   bool have_solution{false};      ///< phi and ion_KE_perp hold a converged solution
   int phi_iterations{0};          ///< Iterations used in the last potential recovery
-  Field3D psi;                    ///< Pressure potential Σ A_s p_s / (Abar Z_s)
-  Field3D Ti;                     ///< Common ion temperature
+  int phi_iterations_max{0}, phi_cap_hits{0}, phi_rhs_fails{0};
+  BoutReal phi_cap_error_max{0};
+  Field3D psi; ///< Pressure potential Σ A_s p_s / (Abar Z_s)
+  Field3D Ti;  ///< Common ion temperature
   Coordinates::FieldMetric boussinesq_coeff; ///< c = mass / B^2
   /// Static bilinear coefficients of J*R, four per face direction, ordered
   /// Phi_x*phi_x, Phi_x*phi_z, Phi_z*phi_x, Phi_z*phi_z.
@@ -246,10 +248,11 @@ private:
   std::vector<BoutReal> wall_rate_inner; ///< Current inner wall dphi/dt, by local y
   std::vector<BoutReal> wall_rate_outer; ///< Current outer wall dphi/dt, by local y
 
-  int phi_max_iterations;       ///< Maximum number of Vort,E -> phi, Pi iterations
-  BoutReal phi_atol;            ///< Absolute tolerance on phi
-  BoutReal phi_rtol;            ///< Relative tolerance on phi
-  BoutReal vort_atol;           ///< Absolute tolerance on forward vorticity residual
+  int phi_max_iterations; ///< Maximum number of Vort,E -> phi, Pi iterations
+  BoutReal phi_atol;      ///< Absolute tolerance on phi
+  BoutReal phi_rtol;      ///< Relative tolerance on phi
+  BoutReal vort_atol;     ///< Absolute tolerance on forward vorticity residual
+  BoutReal phi_accept_factor;
   bool phi_reset_initial_guess; ///< Reset the initial guess each time?
 
   VectorMetric Curlb_B; // Curvature vector Curl(b/B)
