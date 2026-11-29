@@ -917,12 +917,22 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
   boussinesq_coeff = average_atomic_mass / SQ(coord->Bxy());
   reynolds_coefficients = bout::ion_energy::reynoldsMetricCoefficients(boussinesq_coeff);
 
-  phiSolver = Laplacian::create(&options["laplacian"]);
-  phiSolver->setCoefC(boussinesq_coeff);
-
-  if (radial_model.walls) {
-    phiSolver->setInnerBoundaryFlags(radial_model.phi_flags);
-    phiSolver->setOuterBoundaryFlags(radial_model.phi_flags);
+  phi_solver = options["phi_solver"]
+                   .doc("Recovery inverse: spectral or fv")
+                   .withDefault(std::string{"spectral"});
+  if (phi_solver != "spectral" && phi_solver != "fv") {
+    throw BoutException("phi_solver must be spectral or fv");
+  }
+  output.write("evolve_vorticity_ion_energy: phi_solver={}\n", phi_solver);
+  if (phi_solver == "fv") {
+    phiFVSolver = std::make_unique<FVLaplaceXZ>(Field3D{boussinesq_coeff});
+  } else {
+    phiSolver = Laplacian::create(&options["laplacian"]);
+    phiSolver->setCoefC(boussinesq_coeff);
+    if (radial_model.walls) {
+      phiSolver->setInnerBoundaryFlags(radial_model.phi_flags);
+      phiSolver->setOuterBoundaryFlags(radial_model.phi_flags);
+    }
   }
 
   // Coupled pressure/potential recovery settings
@@ -1841,6 +1851,11 @@ Field3D EvolveVorticityIonEnergy::calculateKEperp(const Field3D& phi,
 
 Field3D EvolveVorticityIonEnergy::correctPotential(const Field3D& rhs,
                                                    const Field3D& potential) const {
+  if (phiFVSolver) {
+    return potential
+           + phiFVSolver->solve(
+               rhs - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, potential));
+  }
   return correctPotential(rhs, potential, *phiSolver);
 }
 

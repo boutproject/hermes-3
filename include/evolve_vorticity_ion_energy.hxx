@@ -11,6 +11,7 @@
 
 #include "component.hxx"
 #include "domain_balance.hxx"
+#include "fv_laplace_xz.hxx"
 #include "guarded_options.hxx"
 
 #include <array>
@@ -237,7 +238,9 @@ private:
   /// Static bilinear coefficients of J*R, four per face direction, ordered
   /// Phi_x*phi_x, Phi_x*phi_z, Phi_z*phi_x, Phi_z*phi_z.
   std::array<Coordinates::FieldMetric, 8> reynolds_coefficients;
-  std::unique_ptr<Laplacian> phiSolver; ///< Laplacian solver in X-Z
+  std::unique_ptr<Laplacian> phiSolver; ///< Spectral inverse in X-Z
+  std::unique_ptr<FVLaplaceXZ> phiFVSolver;
+  std::string phi_solver;
 
   bout::ion_energy::RadialBoundaryModel radial_model;
   std::vector<BoutReal> wall_rate_inner; ///< Current inner wall dphi/dt, by local y
