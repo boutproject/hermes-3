@@ -1107,6 +1107,7 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
     // converges to the same finite-volume operator used for kinetic energy.
     phi = correctPotential(Vort, phi + psi) - psi;
     applyPotentialBoundary();
+    const Field3D Phi = phi + psi;
 
     // With the Boussinesq approximation the perpendicular flow velocity is
     // v⊥0 = b × ∇Φ / B = v_E + v∗
@@ -1122,6 +1123,9 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
     bout::ion_energy::applyNeumannPressureBoundary(Pi_sum);
     psi = pressure_weight * Pi_sum;
     bout::ion_energy::applyNeumannPressureBoundary(psi);
+    // Pressure recovery changes the split into phi and psi, while the
+    // interior total potential used for this pass's kinetic energy is held.
+    phi = Phi - psi;
     mesh->communicate(phi, psi);
     applyPotentialBoundary();
 
