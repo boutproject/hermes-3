@@ -16,7 +16,8 @@
 
 using bout::globals::mesh;
 
-AdhocPotential::AdhocPotential(std::string name, Options& alloptions, Solver* solver)
+AdhocPotential::AdhocPotential(std::string name, Options& alloptions,
+                               Solver* UNUSED(solver))
     : NamedComponent(name, {readOnly("species:e:temperature"), readWrite("fields:phi")}) {
 
   Options& units = alloptions["units"];

@@ -15,7 +15,7 @@
 struct AdhocPotential : public NamedComponent<AdhocPotential> {
   /// Options
 
-  AdhocPotential(std::string name, Options& options, Solver* solver);
+  AdhocPotential(std::string name, Options& options, Solver* UNUSED(solver));
 
   void outputVars(Options& state) override;
 
