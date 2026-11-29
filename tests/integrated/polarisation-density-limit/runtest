@@ -220,16 +220,18 @@ for name in (
     np.testing.assert_allclose(limited[name], other[name], rtol=0, atol=1e-10)
 wall_run("wall-upwind", 0.02, weights="upwind")
 
+
 # A central limiter can be active on only some ranks. Poloidal divergences
-# communicate, so the combined/split energy branch must be selected globally.
+# communicate, so positive thresholds always use the split energy path.
 # Exercise both X and Y neighbours, including the ion-energy-only flag that
 # also enables poloidal conservative polarisation transport.
-poloidal_states = {}
-for nproc, nxpe in ((1, 1), (2, 2), (2, 1), (4, 2)):
+def poloidal_run(label, nproc, nxpe, *, threshold=0.001, density=None):
+    if density is None:
+        density = "0.0005+0.5*(x^4+(y/(2*pi))^4)"
     ds = read(
         launch(
             args,
-            f"poloidal-mixed-{nproc}-{nxpe}",
+            label,
             HERE / "data/BOUT.inp",
             [
                 f"NXPE={nxpe}",
@@ -239,8 +241,8 @@ for nproc, nxpe in ((1, 1), (2, 2), (2, 1), (4, 2)):
                 "solver:nout=1",
                 "solver:output_step=1e-6",
                 "evolve_vorticity_ion_energy:poloidal_flows=true",
-                "polarisation_drift:polarisation_density_threshold=0.001",
-                "initial:nd=0.0005+0.5*(x^4+(y/(2*pi))^4)",
+                f"polarisation_drift:polarisation_density_threshold={threshold}",
+                f"initial:nd={density}",
                 "Vort:function=0.001*sin(z)*sin(pi*x)^2*cos(y)",
             ],
             nproc=nproc,
@@ -249,6 +251,12 @@ for nproc, nxpe in ((1, 1), (2, 2), (2, 1), (4, 2)):
     check_outputs(ds, True)
     assert ds.sizes["t"] == 2, (nproc, nxpe, "initial and advanced outputs")
     assert np.isfinite(ds.Eion).all()
+    return ds
+
+
+poloidal_states = {}
+for nproc, nxpe in ((1, 1), (2, 2), (2, 1), (4, 2)):
+    ds = poloidal_run(f"poloidal-mixed-{nproc}-{nxpe}", nproc, nxpe)
     rho = (2 * ds["Nd+"] + 3 * ds.Nimpurity).isel(t=0)
     threshold = 1.75 * 0.001  # reference atomic mass times density threshold
     limiter = rho / (rho + threshold * np.exp(-rho / threshold))
@@ -275,4 +283,18 @@ for decomposition, ds in poloidal_states.items():
 print(
     "Poloidal transport with mixed limiter activity is independent of X/Y decomposition"
 )
+
+# With high density everywhere, a positive threshold still takes the split
+# path. Compare against disabled limiting, which retains the combined path.
+inactive = {
+    threshold: poloidal_run(
+        f"poloidal-inactive-{threshold}", 2, 2, threshold=threshold, density="1"
+    )
+    for threshold in (0, 1e-5)
+}
+for name in (*fields, "DivEpol", "DivEpol_work", "DivEpol_transport"):
+    np.testing.assert_allclose(
+        inactive[0][name], inactive[1e-5][name], rtol=0, atol=1e-10
+    )
+print("Poloidal split and combined energy paths agree when the limiter is inactive")
 print("Transport regression, wall conservation, positivity and output checks passed")

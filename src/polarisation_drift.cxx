@@ -774,28 +774,28 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
     }
   }
   const bool upwind = transport_weights == bout::polarisation::TransportWeights::upwind;
-  bool unchanged_particle_flux = !upwind;
-  for (int x = mesh->xstart - 1; x <= mesh->xend; ++x) {
-    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
-      for (int z = mesh->zstart; z <= mesh->zend; ++z) {
-        unchanged_particle_flux =
-            unchanged_particle_flux
-            && particle_flux.x(x, y, z) == polarisation_flux.x(x, y, z);
+  // Poloidal divergences communicate. With a positive threshold, always split
+  // work and particle-carried energy, assuming the limiter can be active
+  // somewhere in the domain. This fixes the communication pattern from the
+  // settings without checking the density field or making a collective choice.
+  bool unchanged_particle_flux =
+      !upwind && !(poloidal_flows && polarisation_density_threshold > 0.0);
+  if (unchanged_particle_flux && polarisation_density_threshold > 0.0) {
+    // The X-Z-only central divergences do not communicate, so retain their
+    // original operation order whenever the limiter leaves local fluxes intact.
+    for (int x = mesh->xstart - 1; x <= mesh->xend; ++x) {
+      for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+        for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+          unchanged_particle_flux =
+              unchanged_particle_flux
+              && particle_flux.x(x, y, z) == polarisation_flux.x(x, y, z);
+        }
       }
     }
-  }
-  for (const auto& i : phi.getRegion("RGN_NOBNDRY")) {
-    unchanged_particle_flux = unchanged_particle_flux
-                              && particle_flux.z[i] == polarisation_flux.z[i]
-                              && (!poloidal_flows || limiter[i] == 1.0);
-  }
-  if (poloidal_flows && !upwind && polarisation_density_threshold > 0.0) {
-    // The combined and split energy paths call divPol a different number of
-    // times. Its poloidal operator communicates, so every rank must select the
-    // same path even when the limiter only changes fluxes on some ranks.
-    int unchanged = unchanged_particle_flux ? 1 : 0;
-    MPI_Allreduce(MPI_IN_PLACE, &unchanged, 1, MPI_INT, MPI_MIN, BoutComm::get());
-    unchanged_particle_flux = unchanged != 0;
+    for (const auto& i : phi.getRegion("RGN_NOBNDRY")) {
+      unchanged_particle_flux =
+          unchanged_particle_flux && particle_flux.z[i] == polarisation_flux.z[i];
+    }
   }
   const auto particleDivergence = [&](const bout::ion_energy::XZFaceFluxes& flux,
                                       const Field3D& weight) {
