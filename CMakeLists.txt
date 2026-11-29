@@ -125,6 +125,7 @@ set(HERMES_SOURCES
     src/reaction_parser.cxx
     src/species_parser.cxx
     src/fieldline_geometry.cxx
+    src/fv_laplace_xz.cxx
     src/transform.cxx
     src/vorticity.cxx
     include/adas_reaction.hxx
