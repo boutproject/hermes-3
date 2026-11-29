@@ -27,6 +27,7 @@
 #include "../include/guarded_options.hxx"
 #include "../include/hermes_build_config.hxx"
 #include "../include/hermes_utils.hxx"
+#include "../include/lagged_max.hxx"
 #include "../include/permissions.hxx"
 
 #include <algorithm>
@@ -1088,64 +1089,80 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
   const BoutReal vort_tolerance = vort_atol + (phi_rtol * max(abs(Vort), true));
 
   int iteration = 0;
-  BoutReal phi_err;
-  do {
-    // Both potentials must converge: phi can be unchanged on the first
-    // iteration even though the recovered pressure potential has changed.
-    const Field3D phi_last = copy(phi);
-    const Field3D psi_last = copy(psi);
+  LaggedMax<3> convergence;
+  std::array<BoutReal, 3> local_errors{};
+  bool converged = false;
+  try {
+    for (iteration = 1; iteration <= phi_max_iterations; ++iteration) {
+      // Both potentials must converge: phi can be unchanged on the first
+      // iteration even though the recovered pressure potential has changed.
+      const Field3D phi_last = copy(phi);
+      const Field3D psi_last = copy(psi);
 
-    // Solve
-    // ∇·(c∇⊥Φ) = ω for Φ = ϕ + psi
-    // with c = rho_0 / B^2 and psi = sum_s(A_s p_s / (Abar Z_s))
+      // Solve
+      // ∇·(c∇⊥Φ) = ω for Φ = ϕ + psi
+      // with c = rho_0 / B^2 and psi = sum_s(A_s p_s / (Abar Z_s))
 
-    mesh->communicate(phi, psi);
-    applyPotentialBoundary();
-    // Conducting walls fix phi's Z-uniform midpoint. Neumann psi guards give
-    // Phi the local wall value phi_w + psi_w without constraining wall pressure.
-    // The spectral solver is only an approximate inverse. Defect correction
-    // converges to the same finite-volume operator used for kinetic energy.
-    phi = correctPotential(Vort, phi + psi) - psi;
-    applyPotentialBoundary();
-    const Field3D Phi = phi + psi;
+      mesh->communicate(phi, psi);
+      applyPotentialBoundary();
+      // Conducting walls fix phi's Z-uniform midpoint. Neumann psi guards give
+      // Phi the local wall value phi_w + psi_w without constraining wall pressure.
+      // The spectral solver is only an approximate inverse. Defect correction
+      // converges to the same finite-volume operator used for kinetic energy.
+      phi = correctPotential(Vort, phi + psi) - psi;
+      applyPotentialBoundary();
+      const Field3D Phi = phi + psi;
 
-    // With the Boussinesq approximation the perpendicular flow velocity is
-    // v⊥0 = b × ∇Φ / B = v_E + v∗
-    // The mass density is constant so kinetic energy K⊥ = 1/2 c |∇⊥Φ|^2,
+      // With the Boussinesq approximation the perpendicular flow velocity is
+      // v⊥0 = b × ∇Φ / B = v_E + v∗
+      // The mass density is constant so kinetic energy K⊥ = 1/2 c |∇⊥Φ|^2,
 
-    ion_KE_perp = calculateKEperp(phi, psi);
+      ion_KE_perp = calculateKEperp(phi, psi);
 
-    // Calculate pressure
-    // E = Cv * P + (1/2) m n v^2 + K_\perp
-    // Ensure that P does not go negative.
-    Pi_sum = floor((2. / 3) * (Eion - ion_KE_parallel - ion_KE_perp), 0.0);
+      // Calculate pressure
+      // E = Cv * P + (1/2) m n v^2 + K_\perp
+      // Ensure that P does not go negative.
+      Pi_sum = floor((2. / 3) * (Eion - ion_KE_parallel - ion_KE_perp), 0.0);
 
-    bout::ion_energy::applyNeumannPressureBoundary(Pi_sum);
-    psi = pressure_weight * Pi_sum;
-    bout::ion_energy::applyNeumannPressureBoundary(psi);
-    // Pressure recovery changes the split into phi and psi, while the
-    // interior total potential used for this pass's kinetic energy is held.
-    phi = Phi - psi;
-    mesh->communicate(phi, psi);
-    applyPotentialBoundary();
+      bout::ion_energy::applyNeumannPressureBoundary(Pi_sum);
+      psi = pressure_weight * Pi_sum;
+      bout::ion_energy::applyNeumannPressureBoundary(psi);
+      // Pressure recovery changes the split into phi and psi, while the
+      // interior total potential used for this pass's kinetic energy is held.
+      phi = Phi - psi;
+      mesh->communicate(phi, psi);
+      applyPotentialBoundary();
 
-    phi_err = max((abs(phi - phi_last)) / (abs(phi) + phi_atol), true);
-    const BoutReal psi_err = max(abs(psi - psi_last) / (abs(psi) + phi_atol), true);
-    phi_err = std::max(phi_err, psi_err);
-    const BoutReal vort_err =
-        max(abs(Vort - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, phi + psi)),
-            true);
-    ++iteration;
-
-    if (phi_err <= phi_rtol && vort_err <= vort_tolerance) {
-      break;
+      local_errors = {
+          max(abs(phi - phi_last) / (abs(phi) + phi_atol), false) / phi_rtol,
+          max(abs(psi - psi_last) / (abs(psi) + phi_atol), false) / phi_rtol,
+          max(abs(Vort
+                  - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, phi + psi)),
+              false)
+              / vort_tolerance};
+      // All ranks use the previous global errors after doing this iteration.
+      // Convergence therefore takes at least two iterations.
+      if (convergence.previousConverged()) {
+        converged = true;
+        break;
+      }
+      convergence.start(local_errors);
     }
-    if (iteration >= phi_max_iterations) {
+  } catch (...) {
+    convergence.wait();
+    throw;
+  }
+  convergence.wait();
+  if (!converged) {
+    iteration = phi_max_iterations;
+    const auto global_errors = convergence.reduceCurrent(local_errors);
+    if (LaggedMax<3>::maximum(global_errors) > 1) {
       throw BoutException("Potential recovery did not converge in {} iterations: "
-                          "potential error {}, vorticity residual {} (tolerance {})",
-                          iteration, phi_err, vort_err, vort_tolerance);
+                          "normalised phi, psi, vorticity errors {}, {}, {}",
+                          iteration, global_errors[0], global_errors[1],
+                          global_errors[2]);
     }
-  } while (true);
+  }
   phi_iterations = iteration;
   mesh->communicate(phi, Pi_sum, psi);
   applyPotentialBoundary();
