@@ -191,11 +191,6 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
       BoutReal cellheight_L = 0.25 * (coord->dz()[i] + coord->dz()[xm])
                               * (sqrt(coord->g_33()[i]) + sqrt(coord->g_33()[xm]));
 
-      BoutReal area_R = 0.5 * (cellarea_R[i] + cellarea_L[xp]);
-      BoutReal area_L = 0.5 * (cellarea_L[i] + cellarea_R[xm]);
-      BoutReal area_U = 0.5 * (cellarea_U[i] + cellarea_D[zp]);
-      BoutReal area_D = 0.5 * (cellarea_D[i] + cellarea_U[zm]);
-
       // Stream function on the corners. Each corner is always summed in the
       // same order (starting from the cell above-right of the corner), so the
       // four cells sharing a corner get bit-identical values.
@@ -207,11 +202,11 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
 
       // Physical velocities on the faces
 
-      BoutReal vU = 0.5 * (h[i] + h[zp]) * (fmp - fpp) / cellwidth_U; // ~ -(1/B) df/dx
-      BoutReal vD = 0.5 * (h[i] + h[zm]) * (fmm - fpm) / cellwidth_D; // ~ -(1/B) df/dx
+      BoutReal vU = 0.5 * (h[i] + h[zp]) * (fmp - fpp) / cellwidth_U;
+      BoutReal vD = 0.5 * (h[i] + h[zm]) * (fmm - fpm) / cellwidth_D;
 
-      BoutReal vR = 0.5 * (h[i] + h[xp]) * (fpp - fpm) / cellheight_R; // ~ (1/B) df/dz
-      BoutReal vL = 0.5 * (h[i] + h[xm]) * (fmp - fmm) / cellheight_L; // ~ (1/B) df/dz
+      BoutReal vR = 0.5 * (h[i] + h[xp]) * (fpp - fpm) / cellheight_R;
+      BoutReal vL = 0.5 * (h[i] + h[xm]) * (fmp - fmm) / cellheight_L;
 
       // Reconstruction of n on the faces of this cell
 
@@ -233,7 +228,7 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
           // Flux in from cell xp: its left face value
           nR = reconstruct(n[i], n[xp], n[xp.xp()]).L;
         }
-        flux_R = vR * nR * area_R;
+        flux_R = vR * nR * cellarea_R[i];
       }
 
       BoutReal flux_L = 0.0;
@@ -249,7 +244,7 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
           // Flux in from cell xm: its right face value
           nL = reconstruct(n[xm.xm()], n[xm], n[i]).R;
         }
-        flux_L = vL * nL * area_L;
+        flux_L = vL * nL * cellarea_L[i];
       }
 
       // Z fluxes
@@ -257,8 +252,8 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
       BoutReal nU = (vU > 0.0) ? sz.R : reconstruct(n[i], n[zp], n[zp.zp()]).L;
       BoutReal nD = (vD < 0.0) ? sz.L : reconstruct(n[zm.zm()], n[zm], n[i]).R;
 
-      BoutReal flux_U = vU * nU * area_U;
-      BoutReal flux_D = vD * nD * area_D;
+      BoutReal flux_U = vU * nU * cellarea_U[i];
+      BoutReal flux_D = vD * nD * cellarea_D[i];
 
       // Only this cell is updated
 
