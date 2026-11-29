@@ -9,6 +9,7 @@
 
 #include "component.hxx"
 #include "evolve_vorticity_ion_energy.hxx"
+#include "fv_laplace_xz.hxx"
 #include "guarded_options.hxx"
 
 #include <memory>
@@ -93,6 +94,8 @@ private:
   bout::polarisation::TransportWeights transport_weights;
   BoutReal densityLimiter(BoutReal mass_density) const;
   int polarisation_corrections{10}, chi_iterations{0};
+  std::string chi_solver;
+  std::unique_ptr<FVLaplaceXZ> chiFVSolver;
   BoutReal chi_residual{0.0};
   Field3D chi{0.0}, DivJpol, DivEpol;
   Field3D DivEpol_work, DivEpol_transport, DivEpol_phi_work, DivEpol_psi_work;

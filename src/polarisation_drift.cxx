@@ -99,10 +99,17 @@ PolarisationDrift::PolarisationDrift(std::string name, Options& alloptions,
         radial_model.chi_ac == bout::ion_energy::PolarisationACBoundary::neumann
             ? INVERT_AC_GRAD
             : 0;
+    chi_solver = options["chi_solver"]
+                     .doc("Auxiliary inverse: spectral or fv")
+                     .withDefault(std::string{"spectral"});
+    if (chi_solver != "spectral" && chi_solver != "fv") {
+      throw BoutException("chi_solver must be spectral or fv");
+    }
+    output.write("polarisation_drift: chi_solver={}\n", chi_solver);
     polarisation_corrections =
         options["polarisation_corrections"]
-            .doc("Fixed FV defect corrections after the initial spectral solve")
-            .withDefault(10);
+            .doc("Maximum FV defect refinements after the initial chi solve")
+            .withDefault(chi_solver == "fv" ? 0 : 10);
     if (polarisation_corrections < 0) {
       throw BoutException("polarisation_corrections must be >= 0");
     }
@@ -129,10 +136,16 @@ PolarisationDrift::PolarisationDrift(std::string name, Options& alloptions,
             & (INVERT_ZERO_DC | INVERT_KX_ZERO))) {
       throw BoutException("polarisation_drift:laplacian must retain the DC solution");
     }
-    phiSolver = Laplacian::create(&laplacian);
-    if (radial_model.walls) {
-      phiSolver->setInnerBoundaryFlags(radial_model.chi_flags);
-      phiSolver->setOuterBoundaryFlags(radial_model.chi_flags);
+    if (chi_solver == "fv") {
+      boussinesq_coeff = average_atomic_mass / SQ(mesh->getCoordinates()->Bxy());
+      chiFVSolver = std::make_unique<FVLaplaceXZ>(
+          Field3D{boussinesq_coeff}, radial_model.chi_flags, radial_model.chi_flags);
+    } else {
+      phiSolver = Laplacian::create(&laplacian);
+      if (radial_model.walls) {
+        phiSolver->setInnerBoundaryFlags(radial_model.chi_flags);
+        phiSolver->setOuterBoundaryFlags(radial_model.chi_flags);
+      }
     }
     wall_rate_inner.resize(static_cast<size_t>(mesh->LocalNy), 0.0);
     wall_rate_outer.resize(static_cast<size_t>(mesh->LocalNy), 0.0);
@@ -660,15 +673,31 @@ void PolarisationDrift::solveConservativePotential(const Field3D& rhs) {
   }
   // Preserve the existing periodic inverse/gauge; physical X uses the
   // separate mixed-boundary inverse, matching applyPolarisationBoundary.
-  Laplacian& inverse = *phiSolver;
   // chi approximates d(Phi)/dt, whose wall value is d(phi_w)/dt + d(psi_w(z))/dt.
   // The closure uses d(phi_w)/dt for DC and neglects the pressure-potential
   // wall rate; AC defaults to Neumann. Corrections retain homogeneous boundaries.
   // The inhomogeneous value enters through every FV residual, including the first.
-  chi = bout::ion_energy::fixedPolarisationPotential(
-      boussinesq_coeff, rhs, inverse, polarisation_corrections, radial_model.chi_ac,
-      radial_model.walls ? &wall_rate_inner : nullptr,
-      radial_model.walls ? &wall_rate_outer : nullptr);
+  if (chiFVSolver) {
+    chi = zeroFrom(rhs);
+    for (int refinement = 0; refinement <= polarisation_corrections; ++refinement) {
+      mesh->communicate(chi);
+      bout::ion_energy::applyPolarisationBoundary(
+          chi, radial_model.chi_ac, radial_model.walls ? &wall_rate_inner : nullptr,
+          radial_model.walls ? &wall_rate_outer : nullptr);
+      const auto residual =
+          rhs - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, chi);
+      chi += chiFVSolver->solve(residual);
+    }
+    mesh->communicate(chi);
+    bout::ion_energy::applyPolarisationBoundary(
+        chi, radial_model.chi_ac, radial_model.walls ? &wall_rate_inner : nullptr,
+        radial_model.walls ? &wall_rate_outer : nullptr);
+  } else {
+    chi = bout::ion_energy::fixedPolarisationPotential(
+        boussinesq_coeff, rhs, *phiSolver, polarisation_corrections, radial_model.chi_ac,
+        radial_model.walls ? &wall_rate_inner : nullptr,
+        radial_model.walls ? &wall_rate_outer : nullptr);
+  }
   chi_iterations = 1 + polarisation_corrections;
 
   // Diagnostic only: residual against the finite-volume operator
@@ -692,7 +721,9 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
   const Field3D psi = GET_NOBOUNDARY(Field3D, fields["ion_pressure_potential"]);
   const Field3D vorticity = GET_NOBOUNDARY(Field3D, fields["vorticity"]);
   boussinesq_coeff = get<Coordinates::FieldMetric>(fields["ion_boussinesq_coefficient"]);
-  phiSolver->setCoefC(boussinesq_coeff);
+  if (phiSolver) {
+    phiSolver->setCoefC(boussinesq_coeff);
+  }
   Field3D mass_density = copy(GET_NOBOUNDARY(Field3D, fields["ion_mass_density"]));
   mesh->communicate(mass_density);
   const Field3D DivJReynolds = GET_NOBOUNDARY(Field3D, fields["DivJReynolds"]);
