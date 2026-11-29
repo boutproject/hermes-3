@@ -752,6 +752,7 @@ void PolarisationDrift::solveConservativePotential(const Field3D& rhs,
       throw;
     }
     convergence.wait();
+    chi_iterations_max = std::max(chi_iterations_max, chi_iterations);
     if (!converged) {
       const BoutReal error = convergence.reduceCurrent(local_error)[0];
       if (error <= chi_accept_factor) {
@@ -759,6 +760,7 @@ void PolarisationDrift::solveConservativePotential(const Field3D& rhs,
       } else {
         ++chi_rhs_fails;
         chi_residual = error * tolerance;
+        chi_residual_max = std::max(chi_residual_max, chi_residual);
         throw BoutRhsFail("Spectral chi did not converge in {} solves: normalised "
                           "residual {} (acceptance factor {})",
                           chi_iterations, error, chi_accept_factor);
@@ -772,6 +774,8 @@ void PolarisationDrift::solveConservativePotential(const Field3D& rhs,
   // Diagnostic only: residual against the finite-volume operator
   auxiliary_residual = rhs - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, chi);
   chi_residual = max(abs(auxiliary_residual), true);
+  chi_residual_max = std::max(chi_residual_max, chi_residual);
+  chi_iterations_max = std::max(chi_iterations_max, chi_iterations);
 }
 
 BoutReal PolarisationDrift::densityLimiter(BoutReal mass_density) const {
@@ -1188,6 +1192,32 @@ void PolarisationDrift::outputConservative(Options& state) {
   const auto Omega_ci = get<BoutReal>(state["Omega_ci"]);
   const auto rho_s0 = get<BoutReal>(state["rho_s0"]);
   const BoutReal Pnorm = SI::qe * Tnorm * Nnorm;
+
+  for (const auto& [name, value, description] :
+       {std::tuple{"ion_chi_iterations", chi_iterations,
+                   "Inverse calls in the last chi solve"},
+        std::tuple{"ion_chi_iterations_max", chi_iterations_max,
+                   "Maximum chi inverse calls since output"},
+        std::tuple{"ion_chi_cap_hits", chi_cap_hits,
+                   "Accepted spectral chi cap hits since output"},
+        std::tuple{"ion_chi_rhs_fails", chi_rhs_fails,
+                   "Recoverable spectral chi RHS failures since output"}}) {
+    set_with_attrs(state[name], value,
+                   {{"time_dimension", "t"},
+                    {"description", description},
+                    {"source", "polarisation_drift"}});
+  }
+  set_with_attrs(
+      state["ion_chi_residual"], chi_residual,
+      {{"time_dimension", "t"},
+       {"description", "Maximum absolute normalised FV chi residual in the last call"}});
+  set_with_attrs(
+      state["ion_chi_residual_max"], chi_residual_max,
+      {{"time_dimension", "t"},
+       {"description",
+        "Maximum absolute normalised FV chi residual over calls since output"}});
+  chi_iterations_max = chi_cap_hits = chi_rhs_fails = 0;
+  chi_residual_max = 0;
   // Cache fields at each RHS call, but reduce their diagnostics only at output.
   BoutReal totals[4]{0.0, 0.0, 0.0, 0.0};
   BoutReal mismatch_max = 0.0;
@@ -1336,21 +1366,11 @@ void PolarisationDrift::outputConservative(Options& state) {
          {"units", "V s^-1"},
          {"conversion", Tnorm * Omega_ci},
          {"long_name", "Auxiliary polarisation current potential"},
-         {"description", "Fixed-correction auxiliary solve; viscous stress "
+         {"description", "Auxiliary current solve; viscous stress "
                          "and numerical phi damping are excluded from its RHS; "
                          "nonperiodic X: midpoint Dirichlet DC, "
                          "radial AC selected by polarisation_ac_boundary; "
                          "approximate, not exact ddt(phi+psi)"}});
-    set_with_attrs(state["ion_chi_iterations"], chi_iterations,
-                   {{"time_dimension", "t"},
-                    {"description", "Auxiliary chi solver calls: one initial solve plus "
-                                    "polarisation_corrections defect corrections"}});
-    set_with_attrs(state["ion_chi_residual"], chi_residual,
-                   {{"time_dimension", "t"},
-                    {"description", "Maximum absolute normalised finite-volume residual "
-                                    "of L(chi)=DivJReynolds+DivJdia+DivJpar"
-                                    "+DivJextra+DivJcol over physical cells; "
-                                    "viscous stress excluded"}});
     set_with_attrs(
         state["DivEpol"], DivEpol,
         {{"time_dimension", "t"}, {"units", "W m^-3"}, {"conversion", Pnorm * Omega_ci}});

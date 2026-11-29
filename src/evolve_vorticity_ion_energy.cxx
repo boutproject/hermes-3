@@ -1163,6 +1163,7 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
     throw;
   }
   convergence.wait();
+  recordThermalMargin();
   phi_iterations = std::min(iteration, phi_max_iterations);
   phi_iterations_max = std::max(phi_iterations_max, phi_iterations);
   if (!converged) {
@@ -1548,6 +1549,63 @@ void EvolveVorticityIonEnergy::outputVars(Options& state) {
 
   BoutReal Pnorm = SI::qe * Tnorm * Nnorm; // Pressure normalisation
 
+  for (const auto& [name, value, description] :
+       {std::tuple{"ion_phi_iterations", phi_iterations,
+                   "Recovery iterations in the last call"},
+        std::tuple{"ion_phi_iterations_max", phi_iterations_max,
+                   "Maximum recovery iterations since output"},
+        std::tuple{"ion_phi_cap_hits", phi_cap_hits,
+                   "Accepted recovery cap hits since output"},
+        std::tuple{"ion_phi_rhs_fails", phi_rhs_fails,
+                   "Recoverable recovery RHS failures since output"}}) {
+    set_with_attrs(state[name], value,
+                   {{"time_dimension", "t"},
+                    {"description", description},
+                    {"source", "evolve_vorticity_ion_energy"}});
+  }
+  set_with_attrs(
+      state["ion_phi_cap_error_max"], phi_cap_error_max,
+      {{"time_dimension", "t"},
+       {"description", "Maximum normalised recovery error at any cap since output"}});
+  set_with_attrs(
+      state["ion_thermal_margin_min"],
+      std::isfinite(thermal_margin_min) ? thermal_margin_min : 0.0,
+      {{"time_dimension", "t"},
+       {"units", "J m^-3"},
+       {"conversion", Pnorm},
+       {"description",
+        "Minimum Eion-Kparallel-Kperp over physical cells and calls since output"}});
+  for (int axis = 0; axis < 3; ++axis) {
+    set_with_attrs(state[std::string{"ion_thermal_margin_min_"} + "xyz"[axis]],
+                   thermal_min_location[axis],
+                   {{"time_dimension", "t"},
+                    {"description", "Global cell index of the interval minimum thermal "
+                                    "margin, including mesh boundaries"}});
+  }
+  set_with_attrs(state["ion_thermal_negative_volume_fraction"], thermal_negative_fraction,
+                 {{"time_dimension", "t"},
+                  {"description",
+                   "Maximum physical volume fraction with H<0 over calls since output"}});
+  set_with_attrs(state["ion_thermal_deficit"], thermal_deficit,
+                 {{"time_dimension", "t"},
+                  {"units", "J"},
+                  {"conversion", Pnorm * pow(rho_s0, 3)},
+                  {"description", "Maximum volume integral of max(-H,0) over calls since "
+                                  "output; state deficit, not a source"}});
+  if (diagnose) {
+    set_with_attrs(
+        state["ion_thermal_margin"], thermal_margin,
+        {{"time_dimension", "t"},
+         {"units", "J m^-3"},
+         {"conversion", Pnorm},
+         {"description", "Unfloored Eion-Kparallel-Kperp in the last recovery call"}});
+  }
+  phi_iterations_max = phi_cap_hits = phi_rhs_fails = 0;
+  phi_cap_error_max = 0;
+  thermal_margin_min = std::numeric_limits<BoutReal>::infinity();
+  thermal_min_location = {-1, -1, -1};
+  thermal_negative_fraction = thermal_deficit = 0;
+
   state["Eion"].setAttributes({{"time_dimension", "t"},
                                {"units", "J/m^3"},
                                {"conversion", Pnorm},
@@ -1674,10 +1732,6 @@ void EvolveVorticityIonEnergy::outputVars(Options& state) {
     }
     set_with_attrs(state["ion_pressure_potential"], psi,
                    {{"time_dimension", "t"}, {"units", "V"}, {"conversion", Tnorm}});
-    set_with_attrs(state["ion_phi_iterations"], phi_iterations,
-                   {{"time_dimension", "t"},
-                    {"description", "Iterations used in the last coupled pressure and "
-                                    "potential recovery"}});
     set_with_attrs(state["ion_KE_parallel"], ion_KE_parallel,
                    {{"time_dimension", "t"}, {"units", "J m^-3"}, {"conversion", Pnorm}});
     set_with_attrs(state["ion_KE_perp"], ion_KE_perp,
@@ -1914,4 +1968,43 @@ Field3D EvolveVorticityIonEnergy::correctPotential(const Field3D& rhs,
   BOUT_FOR(i, correction.getRegion("RGN_NOY")) { correction[i] = approximate[i]; }
   mesh->communicate(correction);
   return potential + correction;
+}
+
+void EvolveVorticityIonEnergy::recordThermalMargin() {
+  thermal_margin = Eion - ion_KE_parallel - ion_KE_perp;
+  int rank;
+  MPI_Comm_rank(BoutComm::get(), &rank);
+  struct {
+    double value;
+    int rank;
+  } local_min{std::numeric_limits<double>::infinity(), rank}, global_min{};
+  std::array<int, 3> location{-1, -1, -1};
+  std::array<BoutReal, 3> local_volume{}, global_volume{};
+  const auto* coord = thermal_margin.getCoordinates();
+  for (const auto& i : thermal_margin.getRegion("RGN_NOBNDRY")) {
+    const BoutReal h = thermal_margin[i];
+    const BoutReal volume =
+        coord->J()[i] * coord->dx()[i] * coord->dy()[i] * coord->dz()[i];
+    local_volume[0] += volume;
+    if (h < 0) {
+      local_volume[1] += volume;
+      local_volume[2] -= h * volume;
+    }
+    if (h < local_min.value) {
+      local_min.value = h;
+      location = {mesh->getGlobalXIndex(i.x()), mesh->getGlobalYIndex(i.y()),
+                  mesh->getGlobalZIndex(i.z())};
+    }
+  }
+  MPI_Allreduce(&local_min, &global_min, 1, MPI_DOUBLE_INT, MPI_MINLOC, BoutComm::get());
+  MPI_Allreduce(local_volume.data(), global_volume.data(), 3, MPI_DOUBLE, MPI_SUM,
+                BoutComm::get());
+  if (global_min.value < thermal_margin_min) {
+    MPI_Bcast(location.data(), 3, MPI_INT, global_min.rank, BoutComm::get());
+    thermal_margin_min = global_min.value;
+    thermal_min_location = location;
+  }
+  thermal_negative_fraction =
+      std::max(thermal_negative_fraction, global_volume[1] / global_volume[0]);
+  thermal_deficit = std::max(thermal_deficit, global_volume[2]);
 }

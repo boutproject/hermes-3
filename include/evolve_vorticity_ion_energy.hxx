@@ -15,6 +15,7 @@
 #include "guarded_options.hxx"
 
 #include <array>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -234,6 +235,11 @@ private:
   int phi_iterations{0};          ///< Iterations used in the last potential recovery
   int phi_iterations_max{0}, phi_cap_hits{0}, phi_rhs_fails{0};
   BoutReal phi_cap_error_max{0};
+  Field3D thermal_margin{0.0};
+  BoutReal thermal_margin_min{std::numeric_limits<BoutReal>::infinity()};
+  BoutReal thermal_negative_fraction{0}, thermal_deficit{0};
+  std::array<int, 3> thermal_min_location{-1, -1, -1};
+  void recordThermalMargin();
   Field3D psi; ///< Pressure potential Σ A_s p_s / (Abar Z_s)
   Field3D Ti;  ///< Common ion temperature
   Coordinates::FieldMetric boussinesq_coeff; ///< c = mass / B^2

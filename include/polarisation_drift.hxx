@@ -99,6 +99,8 @@ private:
   BoutReal chi_residual{0.0};
   BoutReal chi_atol{1e-10}, chi_rtol{1e-8}, chi_accept_factor{100};
   int chi_cap_hits{0}, chi_rhs_fails{0};
+  int chi_iterations_max{0};
+  BoutReal chi_residual_max{0};
   Field3D chi{0.0}, DivJpol, DivEpol;
   Field3D DivEpol_work, DivEpol_transport, DivEpol_phi_work, DivEpol_psi_work;
   Field3D charge_mismatch, limiter;
