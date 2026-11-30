@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Walled solver agreement, rank-consistent stopping and balance closure."""
+
+import sys
+from pathlib import Path
+
+import netCDF4
+import numpy as np
+import xhermes
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ion_energy_test import launch, parser
+
+HERE = Path(__file__).resolve().parent
+cli = parser(__doc__)
+args = cli.parse_args()
+template = HERE / "data/BOUT.inp"
+scalars = (
+    "ion_phi_iterations",
+    "ion_phi_iterations_max",
+    "ion_phi_cap_hits",
+    "ion_phi_rhs_fails",
+    "ion_phi_cap_error_max",
+    "ion_chi_iterations",
+    "ion_chi_residual",
+    "ion_chi_residual_max",
+    "ion_chi_cap_hits",
+    "ion_chi_rhs_fails",
+    "ion_thermal_margin_min",
+    "ion_thermal_margin_min_x",
+    "ion_thermal_margin_min_y",
+    "ion_thermal_margin_min_z",
+    "ion_thermal_negative_volume_fraction",
+    "ion_thermal_deficit",
+)
+
+
+def run(label, nproc=1, nxpe=1, *, phi="fv", chi="fv", diagnose=True, cap=False):
+    overrides = [
+        f"NXPE={nxpe}",
+        "mesh:ny=8",
+        "solver:nout=2",
+        "solver:output_step=0.002",
+        "polarisation_drift:polarisation_density_threshold=0",
+        f"evolve_vorticity_ion_energy:phi_solver={phi}",
+        f"polarisation_drift:chi_solver={chi}",
+        f"polarisation_drift:polarisation_corrections={64 if chi == 'spectral' else 0}",
+        "polarisation_drift:chi_atol=1e-12",
+        "polarisation_drift:chi_rtol=1e-12",
+        f"evolve_vorticity_ion_energy:diagnose={str(diagnose).lower()}",
+        f"polarisation_drift:diagnose={str(diagnose).lower()}",
+    ]
+    if cap:
+        overrides += [
+            "evolve_vorticity_ion_energy:phi_max_iterations=1",
+            "evolve_vorticity_ion_energy:phi_accept_factor=inf",
+        ]
+    path = launch(args, label, template, overrides, nproc=nproc)
+    with xhermes.open(
+        path, unnormalise=False, keep_xboundaries=False, keep_yboundaries=False
+    ) as data:
+        ds = data.load(scheduler="synchronous")
+    for name in scalars:
+        assert name in ds, name
+    for name in ("ion_thermal_margin", "ion_auxiliary_residual"):
+        assert (name in ds) == diagnose, name
+    # Each rank saves the same reduced decisions and interval counters.
+    with netCDF4.Dataset(path / "BOUT.dmp.0.nc") as root:
+        expected = {name: root[name][:] for name in scalars}
+    for rank in range(1, nproc):
+        with netCDF4.Dataset(path / f"BOUT.dmp.{rank}.nc") as local:
+            for name in scalars:
+                np.testing.assert_array_equal(local[name][:], expected[name])
+    assert int(ds.ion_phi_rhs_fails.max()) == 0
+    assert int(ds.ion_chi_rhs_fails.max()) == 0
+    if cap:
+        assert int(ds.ion_phi_cap_hits.max()) > 0
+        return ds
+    assert int(ds.ion_phi_cap_hits.max()) == 0
+    assert int(ds.ion_chi_cap_hits.max()) == 0
+    if chi == "fv":
+        assert float(ds.ion_chi_residual.max()) < 1e-12
+    if diagnose:
+        volume = ds.J * ds.dx * ds.dy * ds.dz
+        thermal = 1.5 * (ds["Nd+"] + ds.Nimpurity) * ds.Tion
+        np.testing.assert_allclose(
+            thermal + ds.ion_KE_parallel + ds.ion_KE_perp, ds.Eion, rtol=0, atol=1e-12
+        )
+        energy = ((ds.Eion + 1.5 * ds.Pe) * volume).sum(("x", "y", "z"))
+        wall_power = sum(
+            ds[f"balance_polarisation_drift_ion_energy_radial_polarisation_{side}"]
+            for side in ("core", "pf", "outer")
+        )
+        closure = float(energy.isel(t=-1) - energy.isel(t=0)) + np.trapezoid(
+            wall_power, ds.t
+        )
+        assert abs(closure) / float(energy.isel(t=0)) < 1e-8, (label, "energy", closure)
+        for ion in ("d+", "impurity"):
+            particles = (ds["N" + ion] * volume).sum(("x", "y", "z"))
+            loss = ds[f"balance_polarisation_drift_particles_{ion}_out_polarisation"]
+            closure = float(particles.isel(t=-1) - particles.isel(t=0)) + np.trapezoid(
+                loss, ds.t
+            )
+            assert abs(closure) / float(particles.isel(t=0)) < 1e-8, (
+                label,
+                ion,
+                closure,
+            )
+    return ds
+
+
+reference = run("fv-1")
+for nproc, nxpe in ((2, 2), (4, 4), (4, 2)):
+    other = run(f"fv-{nproc}-{nxpe}", nproc, nxpe)
+    np.testing.assert_array_equal(
+        reference.ion_phi_iterations, other.ion_phi_iterations
+    )
+    for name in ("phi", "ion_chi", "Tion", "Eion", "Vort"):
+        np.testing.assert_allclose(reference[name], other[name], rtol=0, atol=1e-10)
+for name, phi, chi in (
+    ("spectral-chi", "fv", "spectral"),
+    ("spectral-phi", "spectral", "fv"),
+):
+    other = run(name, phi=phi, chi=chi)
+    # Compare the same initial evolved state, before transport can diverge.
+    for field in ("phi", "ion_pressure_potential", "Tion", "ion_chi"):
+        np.testing.assert_allclose(
+            reference[field].isel(t=0), other[field].isel(t=0), rtol=0, atol=1e-10
+        )
+quiet = run("diagnostics-off", diagnose=False)
+for field in ("phi", "Eion", "Vort", "Nd+", "Nimpurity", "Pe"):
+    np.testing.assert_allclose(reference[field], quiet[field], rtol=0, atol=1e-12)
+run("accepted-cap", 4, 2, cap=True)
+print("Walled solver agreement, stopping, output and balance checks passed")

@@ -13,6 +13,7 @@ from ion_energy_test import launch, parser
 HERE = Path(__file__).resolve().parent
 cli = parser(__doc__)
 cli.add_argument("--resolution", type=int, default=8)
+cli.add_argument("--inverse", choices=("spectral", "fv"), default="spectral")
 args = cli.parse_args()
 states = []
 for diagnose in (True, False):
@@ -21,6 +22,9 @@ for diagnose in (True, False):
         f"diagnostics-{diagnose}",
         HERE / "data/BOUT.inp",
         [
+            f"evolve_vorticity_ion_energy:phi_solver={args.inverse}",
+            f"polarisation_drift:chi_solver={args.inverse}",
+            "polarisation_drift:polarisation_density_threshold=0",
             f"mesh:nx={args.resolution + 4}",
             f"mesh:nz={args.resolution}",
             "solver:nout=20",

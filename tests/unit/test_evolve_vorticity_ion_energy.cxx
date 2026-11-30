@@ -123,6 +123,224 @@ using IonEnergySingletonYTest = IonEnergyFixture<1, 0>;
 
 using IonEnergyDCWallTest = IonEnergyFixture<5, 1, 1>;
 
+TEST_F(EvolveVorticityIonEnergyTest, FVAndSpectralRecoveryHaveTheSameFixedPoint) {
+  mesh->getCoordinates()->setNon_uniform(false);
+  std::vector<Options> outputs, states;
+  for (const auto* inverse : {"fv", "spectral"}) {
+    FakeSolver solver;
+    auto options = makeOptions();
+    options["test"]["phi_solver"] = inverse;
+    options["polarisation_drift"]["chi_solver"] = "fv";
+    options["test"]["phi_rtol"].force(1e-12);
+    options["test"]["vort_atol"] = 1e-13;
+    IonEnergyTestSystem component("test", options, &solver);
+    declareSpecies(component);
+    const auto expr = [&](const char* text) {
+      return FieldFactory::get()->create3D(text, nullptr, mesh);
+    };
+    solver.setState(
+        {{"Vort", expr("0.01*sin(z)*cos(pi*x)")}, {"Eion", expr("3+0.1*cos(2*z)")}});
+    auto state = makeState();
+    state["fields"]["DivJextra"] = expr("0.01*cos(3*z)+0.001*x");
+    component.transform(state);
+    component.finally(state);
+    auto output = diagnostics(component);
+    const auto phi = output["phi"].as<Field3D>();
+    const auto psi = output["ion_pressure_potential"].as<Field3D>();
+    const auto coefficient = Field3D{1.5 / SQ(mesh->getCoordinates()->Bxy())};
+    const auto residual = state["fields"]["vorticity"].as<Field3D>()
+                          - bout::ion_energy::Div_a_Grad_perp_XZ(coefficient, phi + psi);
+    EXPECT_LT(max(abs(residual), false), 1e-12);
+    EXPECT_LT(output["ion_chi_residual"].as<BoutReal>(), 1e-13);
+    const Field3D partition = 1.5
+                                  * (state["species"]["d+"]["pressure"].as<Field3D>()
+                                     + state["species"]["he++"]["pressure"].as<Field3D>())
+                              + output["ion_KE_perp"].as<Field3D>();
+    EXPECT_TRUE(IsFieldEqual(partition, expr("3+0.1*cos(2*z)"), "RGN_NOBNDRY", 1e-12));
+    outputs.push_back(output);
+    states.push_back(state);
+  }
+  for (const auto* field : {"phi", "ion_pressure_potential", "ion_KE_perp", "ion_chi"}) {
+    EXPECT_TRUE(IsFieldEqual(outputs[0][field].as<Field3D>(),
+                             outputs[1][field].as<Field3D>(), "RGN_NOBNDRY", 1e-10));
+  }
+  for (const auto* ion : {"d+", "he++"}) {
+    EXPECT_TRUE(IsFieldEqual(states[0]["species"][ion]["pressure"].as<Field3D>(),
+                             states[1]["species"][ion]["pressure"].as<Field3D>(),
+                             "RGN_NOBNDRY", 1e-10));
+  }
+}
+
+TEST_F(EvolveVorticityIonEnergyTest, RecoveryCapsAcceptOrThrowRecoverableFailures) {
+  mesh->getCoordinates()->setNon_uniform(false);
+  for (BoutReal factor : {1.0, std::numeric_limits<BoutReal>::infinity()}) {
+    FakeSolver solver;
+    auto options = makeOptions();
+    options["test"]["phi_solver"] = "fv";
+    options["polarisation_drift"]["chi_solver"] = "fv";
+    options["test"]["phi_max_iterations"].force(1);
+    options["test"]["phi_rtol"].force(1e-20);
+    options["test"]["vort_atol"] = 1e-25;
+    if (std::isinf(factor)) {
+      options["test"]["phi_accept_factor"] = "inf";
+    } else {
+      options["test"]["phi_accept_factor"] = factor;
+    }
+    IonEnergyTestSystem component("test", options, &solver);
+    declareSpecies(component);
+    solver.setState(
+        {{"Vort", FieldFactory::get()->create3D("0.01*sin(z)*cos(pi*x)", nullptr, mesh)},
+         {"Eion", Field3D{3.0}}});
+    auto state = makeState();
+    if (factor == 1) {
+      EXPECT_THROW(component.transform(state), BoutRhsFail);
+    } else {
+      component.transform(state);
+      component.finally(state);
+      const auto output = diagnostics(component);
+      EXPECT_EQ(output["ion_phi_cap_hits"].as<int>(), 1);
+      EXPECT_EQ(output["ion_phi_iterations"].as<int>(), 1);
+      EXPECT_GT(output["ion_phi_cap_error_max"].as<BoutReal>(), 1);
+    }
+  }
+}
+
+TEST_F(EvolveVorticityIonEnergyTest, ThermalAndSolverScalarsAreAlwaysSavedAndReset) {
+  mesh->getCoordinates()->setNon_uniform(false);
+  for (bool diagnose : {false, true}) {
+    FakeSolver solver;
+    auto options = makeOptions();
+    options["test"]["phi_solver"] = "fv";
+    options["polarisation_drift"]["chi_solver"] = "fv";
+    options["test"]["diagnose"].force(diagnose);
+    IonEnergyTestSystem component("test", options, &solver);
+    declareSpecies(component);
+    solver.setState({{"Vort", Field3D{0.0}}, {"Eion", Field3D{-1.0}}});
+    auto state = makeState();
+    component.transform(state);
+    component.finally(state);
+    const auto output = diagnostics(component);
+    for (const auto* name :
+         {"ion_phi_iterations", "ion_phi_iterations_max", "ion_phi_cap_hits",
+          "ion_phi_rhs_fails", "ion_phi_cap_error_max", "ion_chi_iterations",
+          "ion_chi_iterations_max", "ion_chi_residual", "ion_chi_residual_max",
+          "ion_chi_cap_hits", "ion_chi_rhs_fails", "ion_thermal_margin_min",
+          "ion_thermal_margin_min_x", "ion_thermal_margin_min_y",
+          "ion_thermal_margin_min_z", "ion_thermal_negative_volume_fraction",
+          "ion_thermal_deficit"}) {
+      EXPECT_TRUE(output.isSet(name)) << name;
+    }
+    EXPECT_EQ(output.isSet("ion_thermal_margin"), diagnose);
+    EXPECT_EQ(output.isSet("ion_auxiliary_residual"), diagnose);
+    EXPECT_EQ(output["ion_phi_cap_hits"].as<int>(), 0);
+    EXPECT_GE(output["ion_phi_iterations"].as<int>(), 2);
+    EXPECT_EQ(output["ion_thermal_margin_min"].as<BoutReal>(), -1);
+    EXPECT_EQ(output["ion_thermal_negative_volume_fraction"].as<BoutReal>(), 1);
+    EXPECT_NEAR(output["ion_thermal_deficit"].as<BoutReal>(), integral(Field3D{1.0}),
+                1e-12);
+    solver.setState({{"Vort", Field3D{0.0}}, {"Eion", Field3D{3.0}}});
+    state = makeState();
+    component.transform(state);
+    component.finally(state);
+    const auto reset = diagnostics(component);
+    EXPECT_EQ(reset["ion_thermal_margin_min"].as<BoutReal>(), 3);
+    EXPECT_EQ(reset["ion_thermal_negative_volume_fraction"].as<BoutReal>(), 0);
+    EXPECT_EQ(reset["ion_thermal_deficit"].as<BoutReal>(), 0);
+  }
+}
+
+TEST_F(EvolveVorticityIonEnergyTest, SpectralChiCapsAcceptOrThrowRecoverableFailures) {
+  mesh->getCoordinates()->setNon_uniform(false);
+  for (BoutReal factor : {1.0, std::numeric_limits<BoutReal>::infinity()}) {
+    FakeSolver solver;
+    auto options = makeOptions();
+    options["test"]["phi_solver"] = "fv";
+    options["polarisation_drift"]["polarisation_corrections"] = 0;
+    options["polarisation_drift"]["chi_atol"] = 1e-25;
+    options["polarisation_drift"]["chi_rtol"] = 0.0;
+    if (std::isinf(factor)) {
+      options["polarisation_drift"]["chi_accept_factor"] = "inf";
+    } else {
+      options["polarisation_drift"]["chi_accept_factor"] = factor;
+    }
+    IonEnergyTestSystem component("test", options, &solver);
+    declareSpecies(component);
+    solver.setState({{"Vort", Field3D{0.0}}, {"Eion", Field3D{3.0}}});
+    auto state = makeState();
+    state["fields"]["DivJextra"] =
+        FieldFactory::get()->create3D("0.01*cos(3*z)", nullptr, mesh);
+    if (factor == 1) {
+      EXPECT_THROW(component.transform(state), BoutRhsFail);
+    } else {
+      component.transform(state);
+      component.finally(state);
+      const auto output = diagnostics(component);
+      EXPECT_EQ(output["ion_chi_cap_hits"].as<int>(), 1);
+      EXPECT_GT(output["ion_chi_residual"].as<BoutReal>(), 1e-10);
+    }
+  }
+}
+
+TEST_F(EvolveVorticityIonEnergyTest, FVChiAgreesWithinTheConvergedSpectralResidual) {
+  mesh->getCoordinates()->setNon_uniform(false);
+  std::vector<Options> outputs;
+  for (const auto* inverse : {"fv", "spectral"}) {
+    FakeSolver solver;
+    auto options = makeOptions();
+    options["test"]["phi_solver"] = "fv";
+    options["polarisation_drift"]["chi_solver"] = inverse;
+    options["polarisation_drift"]["polarisation_corrections"] =
+        inverse == std::string{"fv"} ? 0 : 64;
+    options["polarisation_drift"]["chi_atol"] = 1e-13;
+    options["polarisation_drift"]["chi_rtol"] = 1e-12;
+    IonEnergyTestSystem component("test", options, &solver);
+    declareSpecies(component);
+    solver.setState({{"Vort", Field3D{0.0}}, {"Eion", Field3D{3.0}}});
+    auto state = makeState();
+    state["fields"]["DivJextra"] =
+        FieldFactory::get()->create3D("0.01*cos(3*z)", nullptr, mesh);
+    component.transform(state);
+    component.finally(state);
+    outputs.push_back(diagnostics(component));
+  }
+  const BoutReal bound = outputs[1]["ion_chi_residual"].as<BoutReal>() + 1e-17;
+  EXPECT_LE(
+      max(abs(outputs[0]["ion_chi"].as<Field3D>() - outputs[1]["ion_chi"].as<Field3D>()),
+          false),
+      bound);
+  EXPECT_LT(outputs[0]["ion_chi_residual"].as<BoutReal>(), 1e-16);
+  EXPECT_LT(outputs[1]["ion_chi_residual"].as<BoutReal>(), 1e-13 + 1e-12 * 0.01);
+  EXPECT_LT(outputs[1]["ion_chi_iterations"].as<int>(), 65);
+  EXPECT_EQ(outputs[1]["ion_chi_cap_hits"].as<int>(), 0);
+}
+
+TEST_F(EvolveVorticityIonEnergyTest, ChiToleranceUsesTheSurvivingCurrentScale) {
+  mesh->getCoordinates()->setNon_uniform(false);
+  FakeSolver solver;
+  auto options = makeOptions();
+  options["test"]["phi_solver"] = "fv";
+  options["polarisation_drift"]["polarisation_corrections"] = 64;
+  options["polarisation_drift"]["chi_atol"] = 1e-13;
+  options["polarisation_drift"]["chi_rtol"] = 0.1;
+  IonEnergyTestSystem component("test", options, &solver);
+  declareSpecies(component);
+  solver.setState(
+      {{"Vort", FieldFactory::get()->create3D(
+                    "0.01*sin(z)*sin(0.4*x)+0.02*cos(2*z)*sin(0.3*x)^2", nullptr, mesh)},
+       {"Eion", Field3D{3.0}}});
+  auto state = makeState();
+  component.transform(state);
+  component.finally(state);
+  const auto rhs = state["fields"]["ion_current_rhs"].as<Field3D>();
+  const auto reynolds = state["fields"]["DivJReynolds"].as<Field3D>();
+  EXPECT_GT(max(abs(rhs), false), 1e-7);
+  EXPECT_LT(max(abs(rhs - reynolds), false), 1e-15);
+  const auto output = diagnostics(component);
+  EXPECT_LT(output["ion_chi_residual"].as<BoutReal>(), 1e-13);
+  EXPECT_GT(output["ion_chi_iterations"].as<int>(), 2);
+  EXPECT_EQ(output["ion_chi_cap_hits"].as<int>(), 0);
+}
+
 // Density boundary values need not be valid during thermodynamic recovery.
 TEST_F(IonEnergyDCWallTest, ZeroDensityGuardsDoNotCreateHotWallEnergyFlux) {
   mesh->getCoordinates()->setNon_uniform(false);
@@ -259,6 +477,7 @@ TEST_F(EvolveVorticityIonEnergyTest, PotentialRecoverySatisfiesFiniteVolumeVorti
     FakeSolver solver;
     auto options = makeOptions();
     options["test"]["phi_max_iterations"].force(iterations);
+    options["polarisation_drift"]["polarisation_corrections"] = 64;
     IonEnergyTestSystem component("test", options, &solver);
     declareSpecies(component);
     solver.setState({{"Vort", vort}, {"Eion", energy}});
@@ -565,6 +784,7 @@ TEST_F(EvolveVorticityIonEnergyTest, VaryingSpeciesFractionsPreserveChargeCurren
         ContravariantMetricTensor{1.0, 1.0, 1.0, 0.0, 0.0, 0.3});
     FakeSolver solver;
     auto options = makeOptions();
+    options["polarisation_drift"]["polarisation_corrections"] = 64;
     options["test"]["poloidal_flows"] = poloidal;
     IonEnergyTestSystem component("test", options, &solver);
     declareSpecies(component);
@@ -573,6 +793,10 @@ TEST_F(EvolveVorticityIonEnergyTest, VaryingSpeciesFractionsPreserveChargeCurren
                       })},
                      {"Eion", Field3D{4.0}}});
     auto state = makeState();
+    // Drive a physical surviving current instead of relying on inverse error.
+    state["fields"]["DivJextra"] =
+        FieldFactory::get()->create3D("0.01*sin(3*z)", nullptr, mesh);
+
     state["species"]["d+"]["density"].force(makeField<Field3D>([](const Ind3D& i) {
       return 0.5 + (0.2 * sin((0.6 * i.x()) + (TWOPI * i.z() / nz)));
     }));
@@ -1119,9 +1343,48 @@ protected:
   void SetUp() override {
     Laplacian::cleanup();
     mesh->periodicX = true;
+    static_cast<FakeMesh*>(mesh)->copy_periodic_halos = true;
+    mesh->getCoordinates()->setNon_uniform(false);
   }
   void TearDown() override { Laplacian::cleanup(); }
 };
+
+TEST_F(IonEnergyPeriodicCurrentTest, FVRecoveryAndChiRefinementsRetainRoundoffResiduals) {
+  FakeSolver solver;
+  Options options{
+      {"units",
+       {{"eV", 1.0},
+        {"inv_meters_cubed", 1.0},
+        {"seconds", 1.0},
+        {"Tesla", 1.0},
+        {"meters", 1.0}}},
+      {"test", {{"phi_solver", "fv"}, {"phi_rtol", 1e-12}}},
+      {"polarisation_drift", {{"chi_solver", "fv"}, {"polarisation_corrections", 2}}}};
+  Options::root()["mesh"]["paralleltransform"]["type"] = "identity";
+  IonEnergyTestSystem component("test", options, &solver);
+  component.declareAllSpecies(SpeciesInformation({"e"}, {}, {"d+"}, {}));
+  const auto expression = [&](const char* text) {
+    return FieldFactory::get()->create3D(text, nullptr, mesh);
+  };
+  solver.setState({{"Vort", expression("0.01*sin(z)+0.02*cos(3*z)")},
+                   {"Eion", expression("1.5+0.01*cos(z)")}});
+  Options state{
+      {"species",
+       {{"e", {{"charge", -1.0}, {"AA", 1. / 1836}, {"pressure", Field3D{1.0}}}},
+        {"d+", {{"charge", 1.0}, {"AA", 2.0}, {"density", Field3D{1.0}}}}}}};
+  state["fields"]["DivJextra"] = expression("0.01*cos(3*z)");
+  component.transform(state);
+  component.finally(state);
+  Options output{{"Nnorm", 1.0}, {"Tnorm", 1.0}, {"Omega_ci", 1.0}, {"rho_s0", 1.0}};
+  component.outputVars(output);
+  const auto phi = output["phi"].as<Field3D>();
+  const auto psi = state["fields"]["ion_pressure_potential"].as<Field3D>();
+  const auto residual = state["fields"]["vorticity"].as<Field3D>()
+                        - bout::ion_energy::Div_a_Grad_perp_XZ(Field3D{2.0}, phi + psi);
+  EXPECT_LT(max(abs(residual), false), 1e-14);
+  EXPECT_LT(output["ion_chi_residual"].as<BoutReal>(), 1e-14);
+  EXPECT_EQ(output["ion_chi_iterations"].as<int>(), 3);
+}
 
 TEST_F(IonEnergyPeriodicCurrentTest, RejectsUnsolvableMeanWithoutDiscardingCurrent) {
   for (bool zero_mean : {false, true}) {

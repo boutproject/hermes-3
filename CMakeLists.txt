@@ -197,7 +197,9 @@ set(HERMES_SOURCES
     include/transform.hxx
     include/fixed_fraction_radiation.hxx
     include/simple_pump.hxx
-    include/fieldline_geometry.hxx)
+    include/fieldline_geometry.hxx
+    include/fv_laplace_xz.hxx
+    include/lagged_max.hxx)
 
 # Compile Hermes sources into a library, which can be used for unit tests
 add_library(hermes-3-lib ${HERMES_SOURCES})
@@ -466,6 +468,18 @@ if(HERMES_TESTS)
       set_tests_properties(
         polarisation-density-limit PROPERTIES PROCESSORS 4 TIMEOUT 300 LABELS
                                               "integration;energy;ci")
+      hermes_add_integrated_test(
+        fv-ion-energy
+        INTERPRETER
+        ${HERMES_ENERGY_PYTHON}
+        FILES
+        ../ion_energy_test.py
+        ARGUMENTS
+        --exe
+        $<TARGET_FILE:${PROJECT_NAME}>)
+      set_tests_properties(
+        fv-ion-energy PROPERTIES PROCESSORS 4 TIMEOUT 300 LABELS
+                                 "integration;energy;ci")
       if(HERMES_ION_ENERGY_MMS)
         hermes_add_integrated_test(
           ion-energy-mms
@@ -517,6 +531,27 @@ if(HERMES_TESTS)
 
   option(HERMES_UNIT_TESTS "Build the unit tests" ON)
   option(HERMES_DIVOPS_MMS_TESTS "Build the differential operator MMS tests" ON)
+
+  add_executable(hermes_fv_xz_solver_test
+                 tests/integrated/fv-xz-solver/solver.cxx)
+  target_link_libraries(hermes_fv_xz_solver_test PRIVATE bout++::bout++
+                                                         hermes-3-lib)
+  if(Python3_EXECUTABLE)
+    set(FV_METRIC_ARGUMENTS)
+    if(BOUT_USE_METRIC_3D)
+      list(APPEND FV_METRIC_ARGUMENTS --metric3d)
+    endif()
+    hermes_add_integrated_test(
+      fv-xz-solver
+      INTERPRETER
+      ${Python3_EXECUTABLE}
+      ARGUMENTS
+      --exe
+      $<TARGET_FILE:hermes_fv_xz_solver_test>
+      ${FV_METRIC_ARGUMENTS})
+    set_tests_properties(fv-xz-solver PROPERTIES PROCESSORS 4 TIMEOUT 300
+                                                 LABELS "integration;energy;ci")
+  endif()
 
   if(HERMES_UNIT_TESTS OR HERMES_DIVOPS_MMS_TESTS)
     if(NOT BOUT_TESTS)

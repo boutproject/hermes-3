@@ -139,4 +139,10 @@ alfven_wave = false
 [polarisation_drift]
 diagnose = true
 implementation = conservative
-polarisation_corrections = 32
+polarisation_density_threshold = 0
+polarisation_corrections = 64
+# Keep the auxiliary residual below the absolute recovery checks throughout
+# spatial, temporal and decomposition comparisons.
+chi_atol = 1e-12
+chi_rtol = 0
+chi_accept_factor = 1

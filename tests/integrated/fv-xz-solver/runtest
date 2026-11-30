@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Check the native FV inverse on distributed Fourier planes."""
+
+import argparse
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+cli = argparse.ArgumentParser(description=__doc__)
+cli.add_argument("--exe", type=Path, required=True)
+cli.add_argument("--output-root", type=Path, default=None)
+cli.add_argument("--metric3d", action="store_true")
+args = cli.parse_args()
+root = args.output_root or Path(tempfile.mkdtemp(prefix="hermes-fv-xz-"))
+template = Path(__file__).resolve().parent / "data/BOUT.inp"
+
+
+def run(label, nproc, nxpe, overrides=(), error=None):
+    directory = root / label
+    directory.mkdir(parents=True, exist_ok=False)
+    shutil.copyfile(template, directory / "BOUT.inp")
+    command = [
+        "mpiexec",
+        "-n",
+        str(nproc),
+        str(args.exe.resolve()),
+        "-d",
+        str(directory),
+        f"NXPE={nxpe}",
+        *overrides,
+    ]
+    completed = subprocess.run(
+        command, capture_output=True, text=True, timeout=60, check=False
+    )
+    log = completed.stdout + completed.stderr
+    (directory / "run.log").write_text(log)
+    if error is None:
+        assert completed.returncode == 0, log
+        assert "FV inverse forward relative residual:" in log, log
+    else:
+        assert completed.returncode != 0 and error in log, log
+    print(f"{label}: passed")
+
+
+for nproc, nxpe in ((1, 1), (2, 2), (4, 4), (4, 2)):
+    for nz in (8, 9):
+        for flags in (0, 2):
+            # INVERT_AC_GRAD is 2; DC remains midpoint Dirichlet.
+            run(
+                f"inverse-{nproc}-{nxpe}-{nz}-{flags}",
+                nproc,
+                nxpe,
+                [
+                    f"mesh:nz={nz}",
+                    f"test:inner_flags={flags}",
+                    f"test:outer_flags={flags}",
+                ],
+            )
+    run(
+        f"periodic-{nproc}-{nxpe}",
+        nproc,
+        nxpe,
+        [
+            "periodicX=true",
+            "test:rhs=sin(z)*(1+0.3*cos(2*pi*x))",
+            "test:refinements=2",
+        ],
+    )
+run(
+    "invalid-coefficient",
+    4,
+    2,
+    ["test:coefficient=1+0.1*sin(z)"],
+    error="invalid coefficient",
+)
+for inner, outer in ((0, 2), (1, 0), (3, 3)):
+    run(
+        f"independent-boundaries-{inner}-{outer}",
+        4,
+        2,
+        [
+            f"test:inner_flags={inner}",
+            f"test:outer_flags={outer}",
+            "test:rhs=sin(z)*(1+0.3*cos(2*pi*x))",
+            "test:refinements=2",
+        ],
+    )
+for nz in (1, 2):
+    run(f"short-z-{nz}", 2, 2, [f"mesh:nz={nz}", "test:rhs=0.2*x+cos(z)"])
+run(
+    "unsolvable-periodic",
+    4,
+    2,
+    ["periodicX=true", "test:rhs=1"],
+    error="zero volume-integrated source",
+)
+run(
+    "unsolvable-neumann",
+    4,
+    2,
+    ["test:inner_flags=3", "test:outer_flags=3", "test:rhs=1"],
+    error="zero volume-integrated source",
+)
+if args.metric3d:
+    run("invalid-metric", 4, 2, ["test:g13=0.2+0.03*sin(z)"], error="invalid g13")
+    run("nonuniform-z", 4, 2, ["test:dz=0.7+0.01*sin(z)"], error="invalid dz")
+print(f"FV inverse validation outputs: {root}")

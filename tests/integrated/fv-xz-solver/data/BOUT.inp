@@ -1,0 +1,17 @@
+NXPE = 1
+MYG = 2
+
+[mesh]
+nx = 20
+ny = 8
+nz = 8
+dx = 1
+dy = 1
+dz = 1
+
+[mesh:paralleltransform]
+type = identity
+
+[test]
+coefficient = 1.2 + 0.1*cos(2*pi*x)
+rhs = sin(z) + 0.3*cos(3*z)*sin(pi*x) + 0.2*x
