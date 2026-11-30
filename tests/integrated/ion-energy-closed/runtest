@@ -25,6 +25,12 @@ for diagnose in (True, False):
             f"evolve_vorticity_ion_energy:phi_solver={args.inverse}",
             f"polarisation_drift:chi_solver={args.inverse}",
             "polarisation_drift:polarisation_density_threshold=0",
+            # Resolve the current source to benchmark accuracy; a refinement
+            # cap that is too small now correctly rejects inaccurate states.
+            f"polarisation_drift:polarisation_corrections={64 if args.inverse == 'spectral' else 0}",
+            "polarisation_drift:chi_atol=1e-12",
+            "polarisation_drift:chi_rtol=0",
+            "polarisation_drift:chi_accept_factor=1",
             f"mesh:nx={args.resolution + 4}",
             f"mesh:nz={args.resolution}",
             "solver:nout=20",
