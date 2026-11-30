@@ -430,6 +430,7 @@ if(HERMES_TESTS)
                              BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(2D-density-anomalous-fci REQUIRES
                              BOUT_USE_METRIC_3D)
+  hermes_add_integrated_test(2D-density-ExB-fci REQUIRES BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(2D-fluid-anomalous-fci REQUIRES BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(1D-conduction-fci REQUIRES BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(1D-golden-answer-fci REQUIRES BOUT_USE_METRIC_3D)
