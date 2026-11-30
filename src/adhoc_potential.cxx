@@ -18,7 +18,7 @@ using bout::globals::mesh;
 
 AdhocPotential::AdhocPotential(std::string name, Options& alloptions,
                                Solver* UNUSED(solver))
-    : NamedComponent(name, {readOnly("species:e:temperature"), readWrite("fields:phi")}) {
+    : NamedComponent(name, {readWrite("fields:phi")}) {
 
   Options& units = alloptions["units"];
   const BoutReal Tnorm = units["eV"];
@@ -36,8 +36,11 @@ AdhocPotential::AdhocPotential(std::string name, Options& alloptions,
 
   if (options.isSet("phi")) {
 
-    phi = options["phi"].doc("Electrostatic potential from the input file!") / Tnorm;
-
+    Field3D load_phi = options["phi"]
+                           .doc("Electrostatic potential from the input file!")
+                           .withDefault<Field3D>(0.0)
+                       / Tnorm;
+    phi = 1.0 * load_phi;
     mesh->communicate(phi);
     phi.applyParallelBoundary("parallel_neumann_o1");
 
@@ -45,6 +48,7 @@ AdhocPotential::AdhocPotential(std::string name, Options& alloptions,
 
   } else {
     input_phi = false;
+    setPermissions(readOnly("species:e:temperature"));
   }
 
   if (use_sheath_potential && input_phi) {
