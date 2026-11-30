@@ -33,6 +33,22 @@ scalars = (
     "ion_thermal_negative_volume_fraction",
     "ion_thermal_deficit",
 )
+wall_scalars = (
+    tuple(
+        f"wall_current_{category}_{channel}_{part}"
+        for category in ("core", "pf", "outer")
+        for channel in ("chi", "reynolds", "viscous", "other")
+        for part in ("net", "ac")
+    )
+    + tuple(
+        f"wall_power_{category}_{channel}_{part}"
+        for category in ("core", "pf", "outer")
+        for channel in ("chi", "reynolds", "viscous", "other")
+        for part in ("phi", "psi_dc", "psi_ac")
+    )
+    + ("wall_slice_current_closure_max", "wall_slice_current_closure_rms")
+)
+scalars += wall_scalars
 
 
 def run(label, nproc=1, nxpe=1, *, phi="fv", chi="fv", diagnose=True, cap=False):
@@ -64,6 +80,8 @@ def run(label, nproc=1, nxpe=1, *, phi="fv", chi="fv", diagnose=True, cap=False)
         assert name in ds, name
     for name in ("ion_thermal_margin", "ion_auxiliary_residual"):
         assert (name in ds) == diagnose, name
+    for name in ("wall_face_current_chi", "wall_potential", "wall_slice_current_core"):
+        assert (name in ds) == diagnose, name
     # Each rank saves the same reduced decisions and interval counters.
     with netCDF4.Dataset(path / "BOUT.dmp.0.nc") as root:
         expected = {name: root[name][:] for name in scalars}
@@ -80,6 +98,27 @@ def run(label, nproc=1, nxpe=1, *, phi="fv", chi="fv", diagnose=True, cap=False)
     assert int(ds.ion_chi_cap_hits.max()) == 0
     if chi == "fv":
         assert float(ds.ion_chi_residual.max()) < 1e-12
+        scale = sum(
+            abs(ds[f"wall_current_{category}_{channel}_net"])
+            for category in ("core", "pf", "outer")
+            for channel in ("chi", "reynolds")
+        )
+        assert float((ds.wall_slice_current_closure_max / (1 + scale)).max()) < 1e-12
+    for category in ("core", "pf", "outer"):
+        work = sum(
+            ds[f"wall_power_{category}_{channel}_{part}"]
+            for channel in ("chi", "reynolds")
+            for part in ("phi", "psi_dc", "psi_ac")
+        )
+        ledger = ds[
+            f"balance_polarisation_drift_ion_energy_radial_polarisation_{category}_work"
+        ]
+        np.testing.assert_allclose(
+            work,
+            float(ledger.attrs["conversion"]) * ledger,
+            rtol=1e-12,
+            atol=1e-12,
+        )
     if diagnose:
         volume = ds.J * ds.dx * ds.dy * ds.dz
         thermal = 1.5 * (ds["Nd+"] + ds.Nimpurity) * ds.Tion
@@ -110,13 +149,15 @@ def run(label, nproc=1, nxpe=1, *, phi="fv", chi="fv", diagnose=True, cap=False)
 
 
 reference = run("fv-1")
-for nproc, nxpe in ((2, 2), (4, 4), (4, 2)):
+for nproc, nxpe in ((2, 2), (4, 4), (4, 2), (8, 4)):
     other = run(f"fv-{nproc}-{nxpe}", nproc, nxpe)
     np.testing.assert_array_equal(
         reference.ion_phi_iterations, other.ion_phi_iterations
     )
     for name in ("phi", "ion_chi", "Tion", "Eion", "Vort"):
         np.testing.assert_allclose(reference[name], other[name], rtol=0, atol=1e-10)
+    for name in wall_scalars:
+        np.testing.assert_allclose(reference[name], other[name], rtol=1e-11, atol=1e-11)
 for name, phi, chi in (
     ("spectral-chi", "fv", "spectral"),
     ("spectral-phi", "spectral", "fv"),

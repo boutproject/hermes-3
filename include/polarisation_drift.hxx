@@ -106,6 +106,8 @@ private:
   Field3D charge_mismatch, limiter;
   Field3D Jpar{0.0}, DivJpar{0.0}, current_rhs{0.0}, auxiliary_residual{0.0};
   bout::ion_energy::XZFaceFluxes polarisation_flux;
+  std::map<std::string, Field3D> wall_currents;
+  Field3D wall_phi, wall_psi, wall_slice_source;
   std::vector<BoutReal> wall_rate_inner, wall_rate_outer;
   void transformConservative(GuardedOptions& state);
   void solveConservativePotential(const Field3D& rhs, const Field3D& surviving_current);

@@ -117,8 +117,12 @@ void MC(Stencil1D& n) {
  * positive   - If true, limit advected quantity (n_in) to be positive
  */
 Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flux,
-                              bool poloidal, bool positive, const Field3D* flux_weight) {
+                              bool poloidal, bool positive, const Field3D* flux_weight,
+                              ExBWallFluxes* wall_flux) {
   Field3D result{0.0};
+  if (wall_flux) {
+    *wall_flux = {zeroFrom(n), zeroFrom(n)};
+  }
 
   Coordinates* coord = mesh->getCoordinates();
 
@@ -214,6 +218,9 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
               flux = vR * 0.5 * (n(i + 1, j, k) + n(i, j, k));
             }
             flux *= wR;
+            if (wall_flux && !mesh->periodicX) {
+              wall_flux->xz(i, j, k) = flux * coord->dy(i, j, k) * coord->dz(i, j, k);
+            }
             result(i, j, k) += flux / (coord->dx(i, j, k) * coord->J(i, j, k));
             result(i + 1, j, k) -=
                 flux / (coord->dx(i + 1, j, k) * coord->J(i + 1, j, k));
@@ -250,6 +257,9 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
               flux = vL * 0.5 * (n(i - 1, j, k) + n(i, j, k));
             }
             flux *= wL;
+            if (wall_flux && !mesh->periodicX) {
+              wall_flux->xz(i - 1, j, k) = flux * coord->dy(i, j, k) * coord->dz(i, j, k);
+            }
             result(i, j, k) -= flux / (coord->dx(i, j, k) * coord->J(i, j, k));
             result(i - 1, j, k) +=
                 flux / (coord->dx(i - 1, j, k) * coord->J(i - 1, j, k));
@@ -364,6 +374,11 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
 
           if (flux_weight) {
             flux *= 0.5 * ((*flux_weight)(i, j, k) + (*flux_weight)(i + 1, j, k));
+          }
+          if (wall_flux && !mesh->periodicX
+              && ((mesh->firstX() && i == mesh->xstart - 1)
+                  || (mesh->lastX() && i == mesh->xend))) {
+            wall_flux->xy(i, j, k) = flux * coord->dy(i, j, k) * coord->dz(i, j, k);
           }
           result(i, j, k) += flux / (coord->dx(i, j, k) * coord->J(i, j, k));
           result(i + 1, j, k) -= flux / (coord->dx(i + 1, j, k) * coord->J(i + 1, j, k));

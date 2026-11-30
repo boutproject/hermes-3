@@ -748,9 +748,11 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
            readWrite("fields:ion_pressure_potential"),
            readWrite("fields:ion_mass_density"), readWrite("fields:ion_reynolds_x"),
            readWrite("fields:ion_reynolds_z"), readWrite("fields:DivJReynolds"),
-           readWrite("fields:DivJdia"), readWrite("fields:ion_wall_rate")}) {
+           readWrite("fields:DivJdia"), readWrite("fields:ion_wall_rate"),
+           readWrite("fields:ion_viscous_x"), readWrite("fields:ion_diamagnetic_x")}) {
 
   auto& options = alloptions[name];
+  exb_settings = alloptions.copy();
   // Conservative drift is an explicit companion, not an implicit second RHS.
   int drift_count = 0;
   std::vector<std::string> enabled;
@@ -1256,6 +1258,23 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
   const Vector3D Jdia_i = Pi_sum * Curlb_B;
 
   DivJdia = Div(Jdia_e + Jdia_i);
+  // Div(Vector3D) uses centred differences of J times contravariant current.
+  // Its X-face flux is the arithmetic mean of those cell products.
+  Vector3D Jdia = Jdia_e + Jdia_i;
+  Jdia.toContravariant();
+  diamagnetic_x = zeroFrom(phi);
+  const auto* current_coord = phi.getCoordinates();
+  for (int x = mesh->xstart - 1; x <= mesh->xend; ++x) {
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+        diamagnetic_x(x, y, z) =
+            0.5
+            * (current_coord->J()(x, y, z) * Jdia.x(x, y, z)
+               + current_coord->J()(x + 1, y, z) * Jdia.x(x + 1, y, z))
+            * current_coord->dy()(x, y, z) * current_coord->dz()(x, y, z);
+      }
+    }
+  }
   const Field3D DivJdia_e = Div(Jdia_e);
 
   // Diamagnetic electrical terms belong to recovery. Parallel electrical
@@ -1302,6 +1321,8 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
   }
 
   // Physics inputs for conservative drift, independent of diagnostics.
+  set(fields["ion_viscous_x"], viscous_x);
+  set(fields["ion_diamagnetic_x"], diamagnetic_x);
   set(fields["ion_boussinesq_coefficient"], boussinesq_coeff);
   set(fields["ion_pressure_potential"], psi);
   set(fields["ion_mass_density"], mass_density);
@@ -1316,6 +1337,7 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
 
 void EvolveVorticityIonEnergy::finally(const Options& state) {
   balance.clear();
+  exb_species = state["species"].copy();
   const Field3D DivEpol =
       get<Field3D>(state["fields"]["ion_polarisation_energy_divergence"]);
   const Field3D current_rhs = get<Field3D>(state["fields"]["ion_current_rhs"]);
@@ -1462,6 +1484,7 @@ void EvolveVorticityIonEnergy::calculateViscosity() {
     bout::ion_energy::closeRadialFaces(flux);
   }
   DivJviscous = bout::ion_energy::divergence(flux);
+  viscous_x = flux.x;
   DivEviscous = zeroFrom(vorticity);
   electron_viscous_heating = 0.0;
   const auto* coord = mesh->getCoordinates();
@@ -1527,6 +1550,9 @@ void EvolveVorticityIonEnergy::outputVars(Options& state) {
     }
   }
   balance.output(state, "ion_energy", diagnose);
+  if (have_solution) {
+    outputExBWallFluxes(state);
+  }
   // Outputs follow an RHS evaluation at the accepted output state.
   // Update the recovery guess here so it remains fixed between outputs.
   acceptWarmStart();
@@ -1767,6 +1793,83 @@ void EvolveVorticityIonEnergy::outputVars(Options& state) {
         state["Eion_src"], Eion_src,
         {{"time_dimension", "t"}, {"units", "W m^-3"}, {"conversion", Pnorm * Omega_ci}});
   }
+}
+
+void EvolveVorticityIonEnergy::outputExBWallFluxes(Options& output) const {
+  if (exb_species.getChildren().empty()) {
+    return;
+  }
+  const BoutReal volume_rate =
+      pow(get<BoutReal>(output["rho_s0"]), 3) * get<BoutReal>(output["Omega_ci"]);
+  const BoutReal particle_unit = get<BoutReal>(output["Nnorm"]) * volume_rate;
+  const BoutReal power_unit = SI::qe * get<BoutReal>(output["Tnorm"]) * particle_unit;
+  const auto report = [&](const std::string& quantity, const std::string& species,
+                          const Field3D& field, bool open, bool poloidal) {
+    ExBWallFluxes faces;
+    // This is an output-only replay of the production reconstruction.
+    Div_n_bxGrad_f_B_XPPM(field, phi, open, poloidal, true, nullptr, &faces);
+    BoutReal totals[6]{};
+    if (!mesh->periodicX) {
+      for (bool inner : {true, false}) {
+        if ((inner && !mesh->firstX()) || (!inner && !mesh->lastX())) {
+          continue;
+        }
+        const int face = inner ? mesh->xstart - 1 : mesh->xend;
+        const int category = inner ? (mesh->periodicY(mesh->xstart) ? 0 : 1) : 2;
+        for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+          for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+            totals[2 * category] += (inner ? -1.0 : 1.0) * faces.xz(face, y, z);
+            totals[2 * category + 1] += (inner ? -1.0 : 1.0) * faces.xy(face, y, z);
+          }
+        }
+      }
+    }
+    MPI_Allreduce(MPI_IN_PLACE, totals, 6, MPI_DOUBLE, MPI_SUM, BoutComm::get());
+    const std::array<const char*, 3> categories{"core", "pf", "outer"};
+    for (size_t category = 0; category < categories.size(); ++category) {
+      for (int direction = 0; direction < 2; ++direction) {
+        set_with_attrs(output["wall_exb_" + quantity + "_" + categories[category] + "_"
+                              + species + (direction == 0 ? "_xz" : "_xy")],
+                       totals[2 * category + direction]
+                           * (quantity == "particle" ? particle_unit : power_unit),
+                       {{"time_dimension", "t"},
+                        {"units", quantity == "particle" ? "s^-1" : "W"},
+                        {"conversion", 1.0},
+                        {"description", "Outward wall flux from the ExB reconstruction; "
+                                        "species energy is its ion-energy partition"},
+                        {"bndry_flux", open},
+                        {"poloidal_flows", poloidal}});
+      }
+    }
+  };
+  Field3D ion_mass = zeroFrom(phi);
+  forAllIons(exb_species, [&](const Options& species) {
+    ion_mass += species["AA"].as<BoutReal>() * species["density"].as<Field3D>();
+  });
+  for (const auto& [name, species] : exb_species.getChildren()) {
+    if (!species.isSet("density")) {
+      continue;
+    }
+    Options config = exb_settings.isSection(name) ? exb_settings[name].copy() : Options{};
+    const Field3D density = species["density"].as<Field3D>();
+    report("particle", name, density, config["bndry_flux"].withDefault<bool>(true),
+           config["poloidal_flows"].withDefault<bool>(
+               exb_settings.isSection(name) ? true : poloidal_flows));
+    if (name == "e" || !species.isSet("charge") || !species.isSet("pressure")
+        || std::abs(species["charge"].as<BoutReal>()) < 1e-5) {
+      continue;
+    }
+    const BoutReal mass = species["AA"].as<BoutReal>();
+    Field3D energy = 1.5 * species["pressure"].as<Field3D>()
+                     + mass * density
+                           / floor(ion_mass, average_atomic_mass * density_floor)
+                           * ion_KE_perp;
+    if (species.isSet("velocity")) {
+      energy += 0.5 * mass * density * SQ(species["velocity"].as<Field3D>());
+    }
+    report("energy", name, energy, false, poloidal_flows);
+  }
+  report("energy", "Eion", Eion, false, poloidal_flows);
 }
 
 void EvolveVorticityIonEnergy::initialiseBoundaryState() {

@@ -80,6 +80,7 @@ set(HERMES_SOURCES
     src/ionisation.cxx
     src/izn_rec_reaction.cxx
     src/div_ops.cxx
+    src/radial_wall.cxx
     src/neutral_mixed.cxx
     src/neutral_full_velocity.cxx
     src/electromagnetic.cxx
@@ -148,6 +149,7 @@ set(HERMES_SOURCES
     include/component_scheduler.hxx
     include/diamagnetic_drift.hxx
     include/div_ops.hxx
+    include/radial_wall.hxx
     include/electromagnetic.hxx
     include/electron_force_balance.hxx
     include/evolve_density.hxx
@@ -480,6 +482,19 @@ if(HERMES_TESTS)
       set_tests_properties(
         fv-ion-energy PROPERTIES PROCESSORS 4 TIMEOUT 300 LABELS
                                  "integration;energy;ci")
+      hermes_add_integrated_test(
+        radial-wall-boundary
+        INTERPRETER
+        ${HERMES_ENERGY_PYTHON}
+        FILES
+        ../ion_energy_test.py
+        ../fv-ion-energy/data/BOUT.inp
+        ARGUMENTS
+        --exe
+        $<TARGET_FILE:${PROJECT_NAME}>)
+      set_tests_properties(
+        radial-wall-boundary PROPERTIES PROCESSORS 16 TIMEOUT 600 LABELS
+                                        "integration;energy;ci")
       if(HERMES_ION_ENERGY_MMS)
         hermes_add_integrated_test(
           ion-energy-mms

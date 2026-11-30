@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Radial current accounting across core, private-flux and SOL regions."""
+
+import sys
+from pathlib import Path
+
+import netCDF4
+import numpy as np
+import xhermes
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ion_energy_test import launch, parser
+
+HERE = Path(__file__).resolve().parent
+cli = parser(__doc__)
+args = cli.parse_args()
+template = HERE.parent / "fv-ion-energy/data/BOUT.inp"
+
+
+def run(label, nproc, nxpe, *, diagnose=True, overrides=()):
+    deltas = [
+        f"NXPE={nxpe}",
+        "mesh:ny=32",
+        "mesh:ixseps1=10",
+        "mesh:ixseps2=10",
+        "mesh:jyseps1_1=7",
+        "mesh:jyseps2_1=15",
+        "mesh:jyseps1_2=15",
+        "mesh:jyseps2_2=23",
+        "mesh:ny_inner=16",
+        "solver:nout=1",
+        "solver:output_step=1e-5",
+        "Eion:function=1.8+0.01*cos(z)+0.001*cos(y)",
+        "Vort:function=0.001*sin(z)*sin(pi*x)^2+0.00001*cos(y)*x",
+        "evolve_vorticity_ion_energy:phi_solver=fv",
+        "polarisation_drift:chi_solver=fv",
+        "polarisation_drift:polarisation_density_threshold=0",
+        f"evolve_vorticity_ion_energy:diagnose={str(diagnose).lower()}",
+        f"polarisation_drift:diagnose={str(diagnose).lower()}",
+        *overrides,
+    ]
+    path = launch(args, label, template, deltas, nproc=nproc)
+    with xhermes.open(
+        path, unnormalise=False, keep_xboundaries=True, keep_yboundaries=False
+    ) as data:
+        ds = data.load(scheduler="synchronous")
+    names = sorted(
+        name for name in ds if name.startswith(("wall_current_", "wall_power_"))
+    )
+    assert len(names) == 60
+    for name in ("wall_face_current_chi", "wall_potential", "wall_slice_current_core"):
+        assert (name in ds) == diagnose
+    for category in ("core", "pf", "outer"):
+        work = sum(
+            ds[f"wall_power_{category}_{channel}_{term}"]
+            for channel in ("chi", "reynolds")
+            for term in ("phi", "psi_dc", "psi_ac")
+        )
+        ledger = ds[
+            f"balance_polarisation_drift_ion_energy_radial_polarisation_{category}_work"
+        ]
+        np.testing.assert_allclose(
+            work, ledger * ledger.attrs["conversion"], rtol=1e-12, atol=1e-12
+        )
+    magnitude = sum(abs(ds[name]) for name in names if name.startswith("wall_current_"))
+    assert float((ds.wall_slice_current_closure_max / (1 + magnitude)).max()) < 1e-12
+    with netCDF4.Dataset(path / "BOUT.dmp.0.nc") as root:
+        reference = {name: root[name][:] for name in names}
+    for rank in range(1, nproc):
+        with netCDF4.Dataset(path / f"BOUT.dmp.{rank}.nc") as local:
+            for name in names:
+                np.testing.assert_array_equal(local[name][:], reference[name])
+    return ds, names
+
+
+reference, names = run("mixed-1x4", 4, 1)
+for nproc, nxpe in ((8, 2), (16, 4)):
+    other, _ = run(f"mixed-{nxpe}x4", nproc, nxpe)
+    for name in names:
+        np.testing.assert_allclose(reference[name], other[name], rtol=1e-10, atol=1e-10)
+quiet, _ = run("mixed-quiet", 8, 2, diagnose=False)
+for name in ("phi", "Eion", "Vort", "Nd+", "Nimpurity", "Pe", *names):
+    np.testing.assert_allclose(reference[name], quiet[name], rtol=1e-10, atol=1e-10)
+print("Mixed-topology radial wall diagnostics and decomposition checks passed")

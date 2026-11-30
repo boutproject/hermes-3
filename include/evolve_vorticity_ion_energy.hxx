@@ -264,10 +264,14 @@ private:
   VectorMetric Curlb_B; // Curvature vector Curl(b/B)
 
   // Divergence of currents
-  Field3D DivJdia;          ///< Divergence of diamagnetic current
-  Field3D reynolds_work;    ///< Face work of the X-Z Reynolds current
-  Field3D DivJReynolds;     ///< Divergence of Reynolds stress current
-  Field3D DivJviscous{0.0}; ///< Divergence of nu grad_perp(Vort)
+  Field3D DivJdia;            ///< Divergence of diamagnetic current
+  Field3D reynolds_work;      ///< Face work of the X-Z Reynolds current
+  Field3D DivJReynolds;       ///< Divergence of Reynolds stress current
+  Field3D DivJviscous{0.0};   ///< Divergence of nu grad_perp(Vort)
+  Field3D viscous_x{0.0};     ///< Increasing-coordinate stress faces
+  Field3D diamagnetic_x{0.0}; ///< Centred increasing-coordinate radial current
+  Options exb_species, exb_settings;
+  void outputExBWallFluxes(Options& output) const;
 
   // Divergence of energy fluxes (polarisation is read from completed state)
   Field3D DivEExB;      ///< E×B advection of total ion energy, including Kperp

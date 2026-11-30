@@ -4,6 +4,7 @@
 #include "../include/hermes_utils.hxx"
 #include "../include/lagged_max.hxx"
 #include "../include/permissions.hxx"
+#include "../include/radial_wall.hxx"
 
 #include <bout/bout_types.hxx>
 #include <bout/boutexception.hxx>
@@ -182,6 +183,9 @@ PolarisationDrift::PolarisationDrift(std::string name, Options& alloptions,
          {"vorticity", "ion_pressure_potential", "ion_mass_density", "ion_reynolds_x",
           "ion_reynolds_z", "DivJReynolds", "DivJdia", "ion_wall_rate"}) {
       setPermissions(readOnly(std::string{"fields:"} + field, Regions::Interior));
+    }
+    for (const auto* field : {"ion_viscous_x", "ion_diamagnetic_x"}) {
+      setPermissions(readIfSet(std::string{"fields:"} + field, Regions::Interior));
     }
     for (const auto* field :
          {"density_source", "momentum_source", "polarisation_density_source",
@@ -853,6 +857,16 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
   // Use the same geometric chi currents as the residual, including wall faces.
   const auto chi_faces = bout::ion_energy::perpendicularFaces(boussinesq_coeff, chi);
   polarisation_flux = {-reynolds.x - chi_faces.x, -reynolds.z - chi_faces.z};
+  const auto optional_faces = [&](const char* name) {
+    return IS_SET_NOBOUNDARY(fields[name]) ? GET_NOBOUNDARY(Field3D, fields[name])
+                                           : zeroFrom(phi);
+  };
+  wall_currents = bout::ion_energy::radialWallFaceFluxes(
+      -chi_faces.x, -reynolds.x, optional_faces("ion_viscous_x"),
+      optional_faces("ion_diamagnetic_x"));
+  wall_phi = copy(phi);
+  wall_psi = copy(psi);
+  wall_slice_source = current_rhs + bout::ion_energy::divergence(reynolds);
   const auto xDonor = [&](int x, int y, int z) {
     if (!mesh->periodicX && x == mesh->xstart - 1 && mesh->firstX()) {
       return x + 1;
@@ -986,6 +1000,10 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
     for (const auto* term : {"radial_polarisation_core", "radial_polarisation_pf",
                              "radial_polarisation_outer"}) {
       balance.add(quantity, term, 0.0);
+      if (quantity == "ion_energy") {
+        balance.add(quantity, std::string{term} + "_work", 0.0);
+        balance.add(quantity, std::string{term} + "_transport", 0.0);
+      }
     }
   };
   bout::ion_energy::XZFaceFluxes wall_flux;
@@ -1144,6 +1162,10 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
                                      : polarisation_flux.x(x, y, z) * work
                                            + particle_flux.x(x, y, z) * transported;
         balance.add("ion_energy", radialTerm(inner), (inner ? -1.0 : 1.0) * revised);
+        balance.add("ion_energy", std::string{radialTerm(inner)} + "_work",
+                    (inner ? -1.0 : 1.0) * polarisation_flux.x(x, y, z) * work);
+        balance.add("ion_energy", std::string{radialTerm(inner)} + "_transport",
+                    (inner ? -1.0 : 1.0) * particle_flux.x(x, y, z) * transported);
         const BoutReal volume = coord->J()(cell, y, z) * coord->dx()(cell, y, z)
                                 * coord->dy()(cell, y, z) * coord->dz()(cell, y, z);
         const BoutReal correction =
@@ -1192,6 +1214,10 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
 
 void PolarisationDrift::outputConservative(Options& state) {
   balance.output(state, "polarisation_drift", diagnose);
+  if (!wall_currents.empty()) {
+    bout::ion_energy::outputRadialWallCurrents(state, wall_currents, wall_phi, wall_psi,
+                                               wall_slice_source, diagnose);
+  }
   const auto Nnorm = get<BoutReal>(state["Nnorm"]);
   const auto Tnorm = get<BoutReal>(state["Tnorm"]);
   const auto Omega_ci = get<BoutReal>(state["Omega_ci"]);
