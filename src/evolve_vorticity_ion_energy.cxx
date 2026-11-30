@@ -1356,10 +1356,17 @@ void EvolveVorticityIonEnergy::finally(const Options& state) {
 
   // Note: current_rhs = DivJReynolds + DivJdia + DivJpar
   // is set in polarisation_drift.
-  ddt(Vort) = current_rhs + DivJviscous + ion_phi_dissipation;
-
   if (radial_model.walls) {
+    // CVODE also evolves the parallel boundary entries when evolve_bndry is
+    // enabled for the radial wall state. Current operators do not define those
+    // entries: keep them fixed, and supply only the physical and radial rates.
+    ddt(Vort) = zeroFrom(Vort);
+    BOUT_FOR(i, Vort.getRegion("RGN_NOBNDRY")) {
+      ddt(Vort)[i] = current_rhs[i] + DivJviscous[i] + ion_phi_dissipation[i];
+    }
     writeWallRates();
+  } else {
+    ddt(Vort) = current_rhs + DivJviscous + ion_phi_dissipation;
   }
 
   //////////////////////////////////////////////////////////

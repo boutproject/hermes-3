@@ -1043,6 +1043,34 @@ TEST_F(IonEnergyParallelDampingTest, DampingLossIsRecoveredAsIonThermalEnergy) {
 }
 
 // Boundary and restart behaviour.
+TEST_F(IonEnergyParallelTest, UnusedBoundaryCurrentsCannotEnterSolverDerivatives) {
+  FakeSolver solver;
+  auto options = makeOptions();
+  options["test"]["radial_boundary"] = "fixed";
+  IonEnergyTestSystem component("test", options, &solver);
+  declareSpecies(component);
+  ASSERT_TRUE(solver.evolvesBoundary("Vort"));
+  solver.setState({{"Vort", Field3D{0.0}}, {"Eion", Field3D{4.0}}});
+  auto state = makeState();
+  component.transform(state);
+
+  // Differential operators only define their interior values. Large but
+  // finite guard values would overflow CVODE's squared vector norms.
+  Field3D current{1e200};
+  BOUT_FOR(i, current.getRegion("RGN_NOBNDRY")) { current[i] = 0.001; }
+  state["fields"]["ion_current_rhs"].force(current);
+  component.finally(state);
+  solver.applyDerivativeBoundaries();
+
+  const Field3D rate = solver.getTimeDerivs()["Vort"].as<Field3D>();
+  for (const auto& i : rate.getRegion("RGN_NOBNDRY")) {
+    EXPECT_DOUBLE_EQ(rate[i], 0.001);
+  }
+  for (const auto& i : rate.getRegion("RGN_BNDRY")) {
+    EXPECT_DOUBLE_EQ(rate[i], 0.0);
+  }
+}
+
 TEST_F(EvolveVorticityIonEnergyTest, RestartAndBoundaryHooksPreserveSolverWallState) {
   Options::root()["Vort"]["bndry_all"] = "neumann";
   FakeSolver solver;
