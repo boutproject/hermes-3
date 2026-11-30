@@ -10,17 +10,19 @@ void validateFVLaplaceXZ(const Field3D& coefficient);
 
 /// Exact inverse of ion_energy::Div_a_Grad_perp_XZ for static Fourier geometry.
 /// Flags INVERT_DC_GRAD and INVERT_AC_GRAD select homogeneous Neumann rows;
-/// other modes have midpoint Dirichlet rows. Periodic DC has zero arithmetic mean.
+/// other modes have midpoint Dirichlet rows. Singular DC has zero arithmetic mean.
 class FVLaplaceXZ {
 public:
   FVLaplaceXZ(const Field3D& coefficient, int inner_flags = 0, int outer_flags = 0);
-  Field3D solve(const Field3D& rhs);
+  /// A refinement may supply its original source to scale null-mode roundoff.
+  Field3D solve(const Field3D& rhs, const Field3D* reference_rhs = nullptr);
   BoutReal selfCheckResidual() const { return self_check_residual; }
 
 private:
   Mesh* mesh;
   Field3D coefficient;
   int inner_flags, outer_flags, nx, ny, modes;
+  bool constant_null_mode;
   Matrix<dcomplex> lower, diagonal, upper;
   Matrix<BoutReal> row_scale;
   CyclicReduce<dcomplex> radial_solver;

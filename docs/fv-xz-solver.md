@@ -30,8 +30,10 @@ Set `evolve_vorticity_ion_energy:phi_solver = fv` and
 to `spectral`. FV requires Z-independent coefficients and geometry, uniform Z
 lines, and at least two interior X cells per rank. Startup checks the inverse
 against the forward operator and rejects relative residuals above `1e-10`.
-Periodic X pins one DC cell during inversion, then subtracts the arithmetic
-X mean, matching the existing solver's gauge for compatible sources.
+Periodic X and two Neumann DC walls require a zero volume-integrated source
+on every Y slice. The inverse pins one DC cell, then subtracts the arithmetic
+X mean, matching the existing periodic solver's gauge. Compatibility allows
+roundoff at the original source scale during defect refinement.
 
 Recovery holds interior Phi fixed during pressure updates. Its convergence
 test uses one fused non-blocking maximum of normalised phi, psi and vorticity

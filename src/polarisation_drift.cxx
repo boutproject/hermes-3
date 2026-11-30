@@ -667,24 +667,30 @@ void PolarisationDrift::solveConservativePotential(const Field3D& rhs,
     // source with a nonzero volume-weighted mean cannot be inverted here.
     // Reduce X/Z over the corresponding X communicator, separately for each Y.
     const auto* coord = rhs.getCoordinates();
-    std::vector<BoutReal> local(2 * mesh->LocalNy, 0.0), global(local.size(), 0.0);
+    std::vector<BoutReal> local(static_cast<size_t>(2 * mesh->LocalNy), 0.0),
+        global(local.size(), 0.0);
     BOUT_FOR(i, rhs.getRegion("RGN_NOBNDRY")) {
       const BoutReal weighted =
           rhs[i] * coord->J()[i] * coord->dx()[i] * coord->dy()[i] * coord->dz()[i];
-      local[2 * i.y()] += weighted;
-      local[2 * i.y() + 1] += std::abs(weighted);
+      const auto index = static_cast<size_t>(2 * i.y());
+      local[index] += weighted;
+      local[index + 1] += std::abs(weighted);
     }
     MPI_Allreduce(local.data(), global.data(), static_cast<int>(local.size()), MPI_DOUBLE,
                   MPI_SUM, mesh->getXcomm());
+    int invalid = 0, global_invalid = 0;
     for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      const auto index = static_cast<size_t>(2 * y);
       const BoutReal tolerance =
-          128 * std::numeric_limits<BoutReal>::epsilon() * global[2 * y + 1];
-      if (std::abs(global[2 * y]) > tolerance) {
-        throw BoutException("Conservative polarisation has an unsolvable periodic "
-                            "X-Z mean current source at local Y={}: integral={}, "
-                            "roundoff bound={}",
-                            y, global[2 * y], tolerance);
+          128 * std::numeric_limits<BoutReal>::epsilon() * global[index + 1];
+      if (std::abs(global[index]) > tolerance) {
+        invalid = 1;
       }
+    }
+    MPI_Allreduce(&invalid, &global_invalid, 1, MPI_INT, MPI_MAX, BoutComm::get());
+    if (global_invalid) {
+      throw BoutException("Conservative polarisation has an unsolvable periodic "
+                          "X-Z mean current source on at least one Y slice");
     }
   }
   // Preserve the existing periodic inverse/gauge; physical X uses the
@@ -702,7 +708,7 @@ void PolarisationDrift::solveConservativePotential(const Field3D& rhs,
           radial_model.walls ? &wall_rate_outer : nullptr);
       const auto residual =
           rhs - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, chi);
-      chi += chiFVSolver->solve(residual);
+      chi += chiFVSolver->solve(residual, &rhs);
     }
     mesh->communicate(chi);
     bout::ion_energy::applyPolarisationBoundary(

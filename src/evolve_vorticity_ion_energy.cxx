@@ -1944,7 +1944,8 @@ Field3D EvolveVorticityIonEnergy::correctPotential(const Field3D& rhs,
   if (phiFVSolver) {
     return potential
            + phiFVSolver->solve(
-               rhs - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, potential));
+               rhs - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, potential),
+               &rhs);
   }
   return correctPotential(rhs, potential, *phiSolver);
 }

@@ -72,7 +72,10 @@ FVLaplaceXZ::FVLaplaceXZ(const Field3D& coefficient, int inner_flags, int outer_
     : mesh(coefficient.getMesh()), coefficient(copy(coefficient)),
       inner_flags(inner_flags), outer_flags(outer_flags),
       nx(mesh->xend - mesh->xstart + 1), ny(mesh->yend - mesh->ystart + 1),
-      modes(mesh->LocalNz / 2 + 1) {
+      modes(mesh->LocalNz / 2 + 1),
+      constant_null_mode(
+          mesh->periodicX
+          || ((inner_flags & INVERT_DC_GRAD) && (outer_flags & INVERT_DC_GRAD))) {
   validateFVLaplaceXZ(coefficient);
   radial_solver.setup(mesh->getXcomm(), nx);
   radial_solver.setPeriodic(mesh->periodicX);
@@ -81,8 +84,9 @@ FVLaplaceXZ::FVLaplaceXZ(const Field3D& coefficient, int inner_flags, int outer_
   Field3D probe = zeroFrom(coefficient);
   for (const auto& i : probe.getRegion("RGN_NOBNDRY")) {
     // Stateless integer mixing gives the same probe on every decomposition.
-    uint64_t hash = 1 + mesh->getGlobalXIndex(i.x())
-                    + 104729ULL * mesh->getGlobalYIndex(i.y()) + 15485863ULL * i.z();
+    uint64_t hash = 1 + static_cast<uint64_t>(mesh->getGlobalXIndex(i.x()))
+                    + 104729ULL * static_cast<uint64_t>(mesh->getGlobalYIndex(i.y()))
+                    + 15485863ULL * static_cast<uint64_t>(i.z());
     hash = (hash ^ (hash >> 30)) * 0xbf58476d1ce4e5b9ULL;
     hash = (hash ^ (hash >> 27)) * 0x94d049bb133111ebULL;
     probe[i] =
@@ -150,9 +154,9 @@ void FVLaplaceXZ::assemble() {
           b += guardSign(outer_flags, k) * c;
           c = 0;
         }
-        // Pin one DC cell to remove the periodic constant nullspace. The
+        // Pin one DC cell to remove the constant nullspace. The
         // omitted equation follows from compatibility of the volume sum.
-        if (mesh->periodicX && mesh->firstX() && row == 0 && k == 0) {
+        if (constant_null_mode && mesh->firstX() && row == 0 && k == 0) {
           a = c = 0;
           b = 1;
         }
@@ -197,7 +201,39 @@ void FVLaplaceXZ::applyBoundary(Field3D& field) const {
   }
 }
 
-Field3D FVLaplaceXZ::solve(const Field3D& rhs) {
+Field3D FVLaplaceXZ::solve(const Field3D& rhs, const Field3D* reference_rhs) {
+  if (constant_null_mode) {
+    std::vector<BoutReal> local(static_cast<size_t>(2 * ny), 0), global(local.size(), 0);
+    const auto* coord = rhs.getCoordinates();
+    for (const auto& i : rhs.getRegion("RGN_NOBNDRY")) {
+      const auto y = static_cast<size_t>(2 * (i.y() - mesh->ystart));
+      const BoutReal volume =
+          coord->J()[i] * coord->dx()[i] * coord->dy()[i] * coord->dz()[i];
+      const BoutReal weighted = rhs[i] * volume;
+      local[y] += weighted;
+      local[y + 1] += std::abs(weighted);
+      // Subtracting the forward operator introduces cancellation at the
+      // original source scale, even when the defect is already roundoff.
+      if (reference_rhs != nullptr) {
+        local[y + 1] += std::abs((*reference_rhs)[i] * volume);
+      }
+    }
+    MPI_Allreduce(local.data(), global.data(), 2 * ny, MPI_DOUBLE, MPI_SUM,
+                  mesh->getXcomm());
+    int invalid = 0, global_invalid = 0;
+    for (int y = 0; y < ny; ++y) {
+      const auto index = static_cast<size_t>(2 * y);
+      if (std::abs(global[index])
+          > 128 * std::numeric_limits<BoutReal>::epsilon() * global[index + 1]) {
+        invalid = 1;
+      }
+    }
+    MPI_Allreduce(&invalid, &global_invalid, 1, MPI_INT, MPI_MAX, BoutComm::get());
+    if (global_invalid) {
+      throw BoutException("FV X-Z constant null mode requires a zero volume-integrated "
+                          "source on every Y slice (periodic X or Neumann DC walls)");
+    }
+  }
   Matrix<dcomplex> transformed(ny * modes, nx), solution(ny * modes, nx);
   Array<dcomplex> spectrum(modes);
   for (int y = mesh->ystart; y <= mesh->yend; ++y) {
@@ -206,26 +242,26 @@ Field3D FVLaplaceXZ::solve(const Field3D& rhs) {
       for (int k = 0; k < modes; ++k) {
         const int system = (y - mesh->ystart) * modes + k, row = x - mesh->xstart;
         transformed(system, row) = spectrum[k] * row_scale(system, row);
-        if (mesh->periodicX && mesh->firstX() && row == 0 && k == 0) {
+        if (constant_null_mode && mesh->firstX() && row == 0 && k == 0) {
           transformed(system, row) = 0;
         }
       }
     }
   }
   radial_solver.solve(transformed, solution);
-  if (mesh->periodicX) {
-    std::vector<BoutReal> local(ny + 1, 0), global(ny + 1, 0);
-    local[ny] = nx;
+  if (constant_null_mode) {
+    std::vector<BoutReal> local(static_cast<size_t>(ny + 1), 0), global(local.size(), 0);
+    local.back() = nx;
     for (int y = 0; y < ny; ++y) {
       for (int row = 0; row < nx; ++row) {
-        local[y] += solution(y * modes, row).real();
+        local[static_cast<size_t>(y)] += solution(y * modes, row).real();
       }
     }
     MPI_Allreduce(local.data(), global.data(), ny + 1, MPI_DOUBLE, MPI_SUM,
                   mesh->getXcomm());
     for (int y = 0; y < ny; ++y) {
       for (int row = 0; row < nx; ++row) {
-        solution(y * modes, row) -= global[y] / global[ny];
+        solution(y * modes, row) -= global[static_cast<size_t>(y)] / global.back();
       }
     }
   }
