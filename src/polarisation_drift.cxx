@@ -120,10 +120,9 @@ PolarisationDrift::PolarisationDrift(std::string name, Options& alloptions,
     chi_rtol = options["chi_rtol"]
                    .doc("Chi residual tolerance relative to the surviving current")
                    .withDefault(1e-8);
-    chi_accept_factor = options["chi_accept_factor"]
-                            .doc("Accept spectral chi cap errors up to this tolerance "
-                                 "multiple; inf always accepts")
-                            .withDefault(100.0);
+    chi_accept_factor = iterationAcceptanceFactor(options["chi_accept_factor"].doc(
+        "Accept spectral chi cap errors up to this tolerance "
+        "multiple; inf always accepts"));
     if (!std::isfinite(chi_atol) || chi_atol <= 0 || !std::isfinite(chi_rtol)
         || chi_rtol < 0 || std::isnan(chi_accept_factor) || chi_accept_factor < 1) {
       throw BoutException("Chi refinement requires finite chi_atol > 0, chi_rtol >= 0 "

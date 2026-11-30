@@ -2,11 +2,23 @@
 
 #include <bout/bout_types.hxx>
 #include <bout/boutcomm.hxx>
+#include <bout/options.hxx>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
+
+/// BOUT expression parsing does not recognise the literal infinity keyword.
+inline BoutReal iterationAcceptanceFactor(Options& option) {
+  if (option.isSet()) {
+    const auto value = option.as<std::string>();
+    if (value == "inf" || value == "+inf" || value == "infinity") {
+      return std::numeric_limits<BoutReal>::infinity();
+    }
+  }
+  return option.withDefault(100.0);
+}
 
 /// Fused convergence reduction whose decision is used one iteration later.
 /// The send buffer stays untouched until MPI_Wait; current local errors can

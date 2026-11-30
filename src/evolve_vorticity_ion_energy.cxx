@@ -949,10 +949,9 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
   vort_atol = options["vort_atol"]
                   .doc("Absolute tolerance on the normalised forward vorticity residual")
                   .withDefault(1e-10);
-  phi_accept_factor = options["phi_accept_factor"]
-                          .doc("Accept recovery cap errors up to this multiple of "
-                               "tolerance; inf always accepts, 1 requires tolerance")
-                          .withDefault(100.0);
+  phi_accept_factor = iterationAcceptanceFactor(options["phi_accept_factor"].doc(
+      "Accept recovery cap errors up to this multiple of "
+      "tolerance; inf always accepts, 1 requires tolerance"));
   if (phi_max_iterations < 1 || !std::isfinite(phi_atol) || phi_atol <= 0
       || !std::isfinite(phi_rtol) || phi_rtol <= 0 || !std::isfinite(vort_atol)
       || vort_atol <= 0 || std::isnan(phi_accept_factor) || phi_accept_factor < 1) {
@@ -1575,7 +1574,7 @@ void EvolveVorticityIonEnergy::outputVars(Options& state) {
        {"conversion", Pnorm},
        {"description",
         "Minimum Eion-Kparallel-Kperp over physical cells and calls since output"}});
-  for (int axis = 0; axis < 3; ++axis) {
+  for (size_t axis = 0; axis < 3; ++axis) {
     set_with_attrs(state[std::string{"ion_thermal_margin_min_"} + "xyz"[axis]],
                    thermal_min_location[axis],
                    {{"time_dimension", "t"},
