@@ -4,13 +4,20 @@
 #include "test_extras.hxx"
 
 #include "../../include/classical_diffusion.hxx"
+#include "../../include/component.hxx"
 
+#include <bout/bout_types.hxx>
+#include <bout/boutexception.hxx>
 #include <bout/constants.hxx>
 #include <bout/field_factory.hxx>
+#include <bout/globals.hxx>
+#include <bout/metric_tensor.hxx>
+#include <bout/region.hxx>
 
 #include <array>
 #include <limits>
 #include <map>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -175,8 +182,9 @@ TEST_F(ClassicalDiffusionTest, LowDensityEnhancementIsSmoothBoundedAndNormalised
       config["classical_diffusion"]["low_density_max_multiplier"] = maximum;
       ClassicalDiffusion component("classical_diffusion", config, nullptr);
       component.declareAllSpecies({"e"});
-      const auto density = makeField<Field3D>(
-          [&](const Ind3D& i) { return density_floor * fractions[i.z()]; });
+      const auto density = makeField<Field3D>([&](const Ind3D& i) {
+        return density_floor * fractions[static_cast<std::size_t>(i.z())];
+      });
       Options state;
       auto& electrons = state["species"]["e"];
       electrons["density"] = density;
@@ -192,8 +200,8 @@ TEST_F(ClassicalDiffusionTest, LowDensityEnhancementIsSmoothBoundedAndNormalised
       const Field3D multiplier = get<Field3D>(output["D_classical"]) / 4.0;
 
       std::array<BoutReal, nz> values;
-      for (int z = 0; z < nz; ++z) {
-        values[z] = multiplier(mesh->xstart, mesh->ystart, z);
+      for (std::size_t z = 0; z < nz; ++z) {
+        values[z] = multiplier(mesh->xstart, mesh->ystart, static_cast<int>(z));
         EXPECT_TRUE(std::isfinite(values[z]));
         EXPECT_GE(values[z], 1.0);
         EXPECT_LE(values[z], maximum + 1e-12);
@@ -283,7 +291,8 @@ TEST_F(ClassicalDiffusionTest, InvalidEnhancementSettingsAreRejected) {
     config["classical_diffusion"]["custom_D"] = 0.4;
     config["classical_diffusion"]["low_density_enhance"] = true;
     config["classical_diffusion"][invalid.first] = invalid.second;
-    EXPECT_THROW(ClassicalDiffusion component("classical_diffusion", config, nullptr),
-                 BoutException);
+    EXPECT_THROW(
+        const ClassicalDiffusion component("classical_diffusion", config, nullptr),
+        BoutException);
   }
 }
