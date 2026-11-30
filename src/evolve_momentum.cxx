@@ -331,18 +331,15 @@ void EvolveMomentum::precon(const Options& state, BoutReal gamma) {
   const Field2D B = DC(coord->Bxy());
   const Field2D sqrtB = sqrt(B);
 
-  // With g = sqrtB dV and dNV = AA N dV, the linearised viscous force
-  // sqrtB Div_par((eta/B) Grad_par(sqrtB dV)) gives
-  //   (AA N / B) g - gamma Div_par((eta / B) Grad_par g) = r / sqrtB.
-  // Coefficients are toroidal averages, as in the conduction preconditioner.
+  // Set the coefficients for the inverse parallel divergence operator. These
+  // coefficients come from linearising the viscous force assume toroidally
+  // averaged density and parallel viscosity
   const Field2D A = AA * DC(N) / B;
   const Field2D Bcoef = -gamma * DC(get<Field3D>(species["eta_par"])) / B;
 
   // Sheath-face closure. The sheath boundary sets V in the target guard cells, so
-  // the face flux b (g_guard - g), with g = sqrtB dV and g_guard = closure rho g
-  // (rho = sqrtB_guard / sqrtB), becomes the extra end-cell diagonal
-  // -b (1 - closure rho), averaged over z; InvertParDiv's own boundary rows keep zero
-  // flux. The recovered dNV still uses the mass term A.
+  // the face flux, becomes the extra end-cell diagonal, averaged over z; InvertParDiv's
+  // own boundary rows keep zero flux.
   const Field3D V = get<Field3D>(species["velocity"]);
   const Field3D closure = sheathClosure(species, V);
   Field2D A_sh{0.0, mesh};

@@ -757,7 +757,9 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
                       : Mi * Ni * Vi;
 
     // Smooth Bohm condition: d(guard velocity)/d(end-cell velocity) in the guard cells,
-    // for the viscosity preconditioner (field-aligned)
+    // for the viscosity preconditioner (field-aligned) Note that this is not applicable
+    // when used with noflow_boundary, but will just result in a slightly less accurate
+    // preconditioner in the last cell rather than throw an error.
     Field3D bohm_closure = bohm_smoothing > 0.0 ? zeroFrom(Ni) : Field3D{};
 
     // Energy source will be modified in the domain

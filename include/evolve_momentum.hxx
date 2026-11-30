@@ -64,10 +64,7 @@ private:
 
   std::unique_ptr<InvertParDiv> viscosity_inverse;
 
-  /// Per target guard cell (field-aligned): d(V_guard) / d(V_end). Uses
-  /// species:<name>:sheath_velocity_closure if set by sheath_boundary (smooth Bohm
-  /// condition); otherwise -1 where the RHS fixes V at the sheath face
-  /// (V_guard = 2 v_sheath - V), +1 where it extrapolates with zero gradient
+  /// Specific target guard cell closure for the viscosity preconditioner (if used)
   Field3D sheathClosure(const Options& species, const Field3D& V) const;
   Field3D flow_xlow, flow_ylow; ///< Momentum flow diagnostics
 
