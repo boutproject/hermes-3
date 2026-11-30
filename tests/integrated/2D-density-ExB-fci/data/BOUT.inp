@@ -1,0 +1,45 @@
+nout = 50
+timestep = 0.1
+
+
+[mesh]
+
+extrapolate_y = false
+
+[mesh:paralleltransform]
+type = fci
+
+
+[solver]
+mxstep = 10000
+rtol = 1e-5
+atol = 1e-8
+mms = true  # Run with MMS sources and output diagnostics
+mms_initialise = true
+[hermes]
+components = h+, adhoc_potential
+
+
+Nnorm = 1e18
+Bnorm = 1
+Tnorm = 5
+
+[adhoc_potential]
+phi = 20.0*sin(12.5663706143592*x)*cos(z + 0.51231231)
+use_sheath_potential = false
+
+[h+]  # Ions
+type = evolve_density, anomalous_diffusion
+charge = 1.0
+AA = 1.0
+
+
+
+anomalous_D = 0.45*sin(12.5663706143592*x)*cos(z + 4.231231231) + 1.0
+[Nh+]
+solution = 0.35*sin(6.28318530717959*x)*sin(2.0*z + 1.321312) + 1.0
+
+source = 8.24286318395333e-7*(0.35*sin(6.28318530717959*x)*sin(2.0*z + 1.321312) + 1.0)*sin(12.5663706143592*x)*sin(z + 0.51231231)*cos(6.28318530717959*x)/(0.1*sin(6.28318530717959*x) + 1.0)^2 + 3.60625264297958e-6*(0.0899923162894426*sin(12.5663706143592*x)*cos(z + 4.231231231) + 0.19998292508765)*sin(6.28318530717959*x)*sin(2.0*z + 1.321312) + 1.29814011386663e-7*sin(6.28318530717959*x)*sin(12.5663706143592*x)*sin(z + 4.231231231)*cos(2.0*z + 1.321312) - 1.29814011386663e-7*sin(2.0*z + 1.321312)*cos(6.28318530717959*x)*cos(12.5663706143592*x)*cos(z + 4.231231231) - 1.15400084575347e-5*sin(6.28318530717959*x)*cos(12.5663706143592*x)*cos(z + 0.51231231)*cos(2.0*z + 1.321312)/(0.1*sin(6.28318530717959*x) + 1.0) - 2.88500211438366e-6*sin(12.5663706143592*x)*sin(z + 0.51231231)*sin(2.0*z + 1.321312)*cos(6.28318530717959*x)/(0.1*sin(6.28318530717959*x) + 1.0)
+
+
+bndry_all = dirichlet(`Nh+`:solution)
