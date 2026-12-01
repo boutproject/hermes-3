@@ -13,6 +13,7 @@ from ion_energy_test import launch, parser
 
 HERE = Path(__file__).resolve().parent
 cli = parser(__doc__)
+cli.add_argument("--phase", choices=("all", "diagnostics", "recovery"), default="all")
 args = cli.parse_args()
 template = HERE.parent / "fv-ion-energy/data/BOUT.inp"
 
@@ -39,7 +40,9 @@ def run(label, nproc, nxpe, *, diagnose=True, overrides=()):
         f"polarisation_drift:diagnose={str(diagnose).lower()}",
         *overrides,
     ]
-    path = launch(args, label, template, deltas, nproc=nproc)
+    # BOUT rejects two command-line values for the same key.
+    merged = {item.split("=", 1)[0]: item for item in deltas}
+    path = launch(args, label, template, tuple(merged.values()), nproc=nproc)
     with xhermes.open(
         path, unnormalise=False, keep_xboundaries=True, keep_yboundaries=False
     ) as data:
@@ -64,21 +67,76 @@ def run(label, nproc, nxpe, *, diagnose=True, overrides=()):
         )
     magnitude = sum(abs(ds[name]) for name in names if name.startswith("wall_current_"))
     assert float((ds.wall_slice_current_closure_max / (1 + magnitude)).max()) < 1e-12
+    decisions = (
+        "ion_phi_iterations",
+        "ion_phi_relaxation_alpha",
+        "ion_phi_relaxation_lambda",
+        "ion_phi_relaxation_alpha_min",
+    )
     with netCDF4.Dataset(path / "BOUT.dmp.0.nc") as root:
-        reference = {name: root[name][:] for name in names}
+        reference = {name: root[name][:] for name in (*names, *decisions)}
     for rank in range(1, nproc):
         with netCDF4.Dataset(path / f"BOUT.dmp.{rank}.nc") as local:
-            for name in names:
+            for name in (*names, *decisions):
                 np.testing.assert_array_equal(local[name][:], reference[name])
     return ds, names
 
 
-reference, names = run("mixed-1x4", 4, 1)
-for nproc, nxpe in ((8, 2), (16, 4)):
-    other, _ = run(f"mixed-{nxpe}x4", nproc, nxpe)
-    for name in names:
-        np.testing.assert_allclose(reference[name], other[name], rtol=1e-10, atol=1e-10)
-quiet, _ = run("mixed-quiet", 8, 2, diagnose=False)
-for name in ("phi", "Eion", "Vort", "Nd+", "Nimpurity", "Pe", *names):
-    np.testing.assert_allclose(reference[name], quiet[name], rtol=1e-10, atol=1e-10)
-print("Mixed-topology radial wall diagnostics and decomposition checks passed")
+if args.phase in ("all", "diagnostics"):
+    reference, names = run("mixed-1x4", 4, 1)
+    for nproc, nxpe in ((8, 2), (16, 4)):
+        other, _ = run(f"mixed-{nxpe}x4", nproc, nxpe)
+        for name in names:
+            np.testing.assert_allclose(
+                reference[name], other[name], rtol=1e-10, atol=1e-10
+            )
+    quiet, _ = run("mixed-quiet", 8, 2, diagnose=False)
+    for name in ("phi", "Eion", "Vort", "Nd+", "Nimpurity", "Pe", *names):
+        np.testing.assert_allclose(reference[name], quiet[name], rtol=1e-10, atol=1e-10)
+    print("Mixed-topology radial wall diagnostics and decomposition checks passed")
+
+if args.phase in ("all", "recovery"):
+    recovery = (
+        "mesh:Lrad=0.0039",
+        "Vort:function=0.9",
+        "Eion:function=20+0.01*cos(z)+0.001*cos(y)",
+        "solver:output_step=1e-7",
+        "evolve_vorticity_ion_energy:phi_max_iterations=2000",
+        "evolve_vorticity_ion_energy:phi_reset_initial_guess=true",
+    )
+    unrelaxed, _ = run(
+        "recovery-none",
+        4,
+        1,
+        overrides=(*recovery, "evolve_vorticity_ion_energy:phi_relaxation=none"),
+    )
+    relaxed, _ = run(
+        "recovery-adaptive-1x4",
+        4,
+        1,
+        overrides=(*recovery, "evolve_vorticity_ion_energy:phi_relaxation=adaptive"),
+    )
+    for name in ("phi", "ion_pressure_potential", "Tion"):
+        np.testing.assert_allclose(
+            unrelaxed[name].isel(t=0), relaxed[name].isel(t=0), rtol=0, atol=1e-9
+        )
+    assert int(relaxed.ion_phi_iterations.isel(t=-1)) < int(
+        unrelaxed.ion_phi_iterations.isel(t=-1)
+    )
+    assert float(relaxed.ion_phi_relaxation_alpha_min.min()) < 1
+    for nproc, nxpe in ((8, 2), (16, 4)):
+        other, _ = run(
+            f"recovery-adaptive-{nxpe}x4",
+            nproc,
+            nxpe,
+            overrides=(
+                *recovery,
+                "evolve_vorticity_ion_energy:phi_relaxation=adaptive",
+            ),
+        )
+        np.testing.assert_array_equal(
+            relaxed.ion_phi_iterations, other.ion_phi_iterations
+        )
+        for name in ("phi", "ion_pressure_potential", "Tion"):
+            np.testing.assert_allclose(relaxed[name], other[name], rtol=0, atol=1e-9)
+    print("Adaptive recovery fixed point, iteration cost and rank checks passed")

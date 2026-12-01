@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Compare direct pressure recovery on distributed walled meshes."""
+
+import argparse
+import json
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+cli = argparse.ArgumentParser(description=__doc__)
+cli.add_argument("--exe", type=Path, required=True)
+cli.add_argument(
+    "--output-root",
+    type=Path,
+    default=Path(tempfile.mkdtemp(prefix="hermes-wall-recovery-")),
+)
+args = cli.parse_args()
+template = Path(__file__).resolve().parent / "data/BOUT.inp"
+
+
+def run(label, nproc, nxpe, overrides=()):
+    directory = args.output_root / label
+    directory.mkdir(parents=True, exist_ok=False)
+    shutil.copyfile(template, directory / "BOUT.inp")
+    command = [
+        "mpiexec",
+        "-n",
+        str(nproc),
+        str(args.exe.resolve()),
+        "-d",
+        str(directory.resolve()),
+        f"NXPE={nxpe}",
+        *overrides,
+    ]
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    log = completed.stdout + completed.stderr
+    (directory / "run.log").write_text(log)
+    assert completed.returncode == 0, log
+    report = next(
+        line.partition("RECOVERY ")[2]
+        for line in log.splitlines()
+        if line.startswith("RECOVERY ")
+    )
+    return json.loads(report)
+
+
+for topology, deltas in (
+    ("closed", ()),
+    (
+        "mixed",
+        (
+            "mesh:ixseps1=10",
+            "mesh:ixseps2=10",
+            "mesh:jyseps1_1=7",
+            "mesh:jyseps2_1=15",
+            "mesh:jyseps1_2=15",
+            "mesh:jyseps2_2=23",
+            "mesh:ny_inner=16",
+        ),
+    ),
+):
+    layouts = (
+        ((1, 1), (4, 2), (8, 4)) if topology == "closed" else ((4, 1), (8, 2), (16, 4))
+    )
+    reports = [
+        run(f"{topology}-{nproc}-{nxpe}", nproc, nxpe, deltas)
+        for nproc, nxpe in layouts
+    ]
+    for report in reports[1:]:
+        assert report["adaptive"] == reports[0]["adaptive"], reports
+        assert report["none"] == reports[0]["none"], reports
+        np.testing.assert_allclose(
+            report["alpha_min"], reports[0]["alpha_min"], rtol=0, atol=1e-10
+        )
+    print(topology, reports)
+run(
+    "contracting", 4, 2, ("Vort:function=0", "Eion:function=3", "test:contracting=true")
+)
+print("Direct recovery fixed-point, cost, contraction and MPI checks passed")

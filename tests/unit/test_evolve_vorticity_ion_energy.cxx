@@ -123,6 +123,88 @@ using IonEnergySingletonYTest = IonEnergyFixture<1, 0>;
 
 using IonEnergyDCWallTest = IonEnergyFixture<5, 1, 1>;
 
+TEST_F(EvolveVorticityIonEnergyTest, AdaptiveWallRecoveryPreservesTheFixedPoint) {
+  mesh->getCoordinates()->setNon_uniform(false);
+  std::vector<Options> outputs;
+  for (const auto* mode : {"default", "none", "adaptive"}) {
+    FakeSolver solver;
+    auto options = makeOptions();
+    options["test"]["phi_solver"] = "fv";
+    options["polarisation_drift"]["chi_solver"] = "fv";
+    options["test"]["phi_rtol"].force(1e-12);
+    options["test"]["phi_max_iterations"].force(1000);
+    if (std::string{mode} != "default") {
+      options["test"]["phi_relaxation"] = mode;
+    }
+    IonEnergyTestSystem component("test", options, &solver);
+    declareSpecies(component);
+    const auto expression = [&](const char* text) {
+      return FieldFactory::get()->create3D(text, nullptr, mesh);
+    };
+    solver.setState(
+        {{"Vort", expression("0.25")}, {"Eion", expression("20+0.01*cos(z)")}});
+    auto state = makeState();
+    component.transform(state);
+    outputs.push_back(diagnostics(component));
+  }
+  for (const auto* name : {"phi", "ion_pressure_potential", "Tion"}) {
+    const auto baseline = outputs[0][name].as<Field3D>();
+    const auto unrelaxed = outputs[1][name].as<Field3D>();
+    const auto relaxed = outputs[2][name].as<Field3D>();
+    for (const auto& i : baseline.getRegion("RGN_NOBNDRY")) {
+      EXPECT_DOUBLE_EQ(baseline[i], unrelaxed[i]);
+      EXPECT_NEAR(relaxed[i], unrelaxed[i], 1e-10);
+    }
+  }
+  EXPECT_EQ(outputs[0]["ion_phi_iterations"].as<int>(),
+            outputs[1]["ion_phi_iterations"].as<int>());
+  EXPECT_LT(outputs[2]["ion_phi_iterations"].as<int>(),
+            outputs[1]["ion_phi_iterations"].as<int>());
+  EXPECT_LT(outputs[2]["ion_phi_relaxation_alpha_min"].as<BoutReal>(), 1.0);
+  EXPECT_LE(outputs[2]["ion_phi_relaxation_lambda"].as<BoutReal>(), 0.0);
+}
+
+TEST_F(EvolveVorticityIonEnergyTest, AdaptiveContractingRecoveryKeepsFullUpdates) {
+  mesh->getCoordinates()->setNon_uniform(false);
+  std::vector<Options> outputs;
+  for (const auto* mode : {"none", "adaptive"}) {
+    FakeSolver solver;
+    auto options = makeOptions();
+    options["test"]["phi_solver"] = "fv";
+    options["polarisation_drift"]["chi_solver"] = "fv";
+    options["test"]["phi_relaxation"] = mode;
+    IonEnergyTestSystem component("test", options, &solver);
+    declareSpecies(component);
+    solver.setState({{"Vort", Field3D{0.0}}, {"Eion", Field3D{3.0}}});
+    auto state = makeState();
+    component.transform(state);
+    outputs.push_back(diagnostics(component));
+  }
+  EXPECT_EQ(outputs[0]["ion_phi_iterations"].as<int>(),
+            outputs[1]["ion_phi_iterations"].as<int>());
+  EXPECT_DOUBLE_EQ(outputs[1]["ion_phi_relaxation_alpha"].as<BoutReal>(), 1.0);
+  EXPECT_DOUBLE_EQ(outputs[1]["ion_phi_relaxation_alpha_min"].as<BoutReal>(), 1.0);
+}
+
+TEST_F(EvolveVorticityIonEnergyTest, AdaptiveRecoveryCapStillThrowsRecoverableFailure) {
+  FakeSolver solver;
+  auto options = makeOptions();
+  options["test"]["phi_solver"] = "fv";
+  options["polarisation_drift"]["chi_solver"] = "fv";
+  options["test"]["phi_relaxation"] = "adaptive";
+  options["test"]["phi_max_iterations"].force(1);
+  options["test"]["phi_accept_factor"] = 1.0;
+  IonEnergyTestSystem component("test", options, &solver);
+  declareSpecies(component);
+  solver.setState({{"Vort", Field3D{0.0}}, {"Eion", Field3D{20.0}}});
+  auto state = makeState();
+  component.transform(state);
+  solver.setState({{"Vort", Field3D{0.25}}, {"Eion", Field3D{20.0}}});
+  state = makeState();
+  EXPECT_THROW(component.transform(state), BoutRhsFail);
+  EXPECT_EQ(diagnostics(component)["ion_phi_rhs_fails"].as<int>(), 1);
+}
+
 TEST_F(EvolveVorticityIonEnergyTest, FVAndSpectralRecoveryHaveTheSameFixedPoint) {
   mesh->getCoordinates()->setNon_uniform(false);
   std::vector<Options> outputs, states;

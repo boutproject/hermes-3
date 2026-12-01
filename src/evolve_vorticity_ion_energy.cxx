@@ -939,6 +939,20 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
   }
 
   // Coupled pressure/potential recovery settings
+  const auto relaxation = options["phi_relaxation"]
+                              .doc("Boundary pressure relaxation: none or adaptive")
+                              .withDefault(std::string{"none"});
+  if (relaxation != "none" && relaxation != "adaptive") {
+    throw BoutException("phi_relaxation must be none or adaptive");
+  }
+  phi_relaxation_adaptive = relaxation == "adaptive";
+  phi_relaxation_min = options["phi_relaxation_min"]
+                           .doc("Minimum adaptive boundary pressure relaxation factor")
+                           .withDefault(0.2);
+  if (!std::isfinite(phi_relaxation_min) || phi_relaxation_min <= 0
+      || phi_relaxation_min > 1) {
+    throw BoutException("phi_relaxation_min must be finite and in (0,1]");
+  }
   phi_max_iterations = options["phi_max_iterations"]
                            .doc("Maximum number of finite-volume potential iterations")
                            .withDefault(100);
@@ -1097,10 +1111,28 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
   bout::ion_energy::applyNeumannPressureBoundary(Pi_sum);
   psi = pressure_weight * Pi_sum;
   bout::ion_energy::applyNeumannPressureBoundary(psi);
-  const BoutReal vort_tolerance = vort_atol + (phi_rtol * max(abs(Vort), true));
+  BoutReal vort_tolerance;
+  BoutReal moment_threshold = 0.0;
+  if (phi_relaxation_adaptive) {
+    std::array<BoutReal, 2> scales{max(abs(Vort), false), max(abs(Pi_sum), false)};
+    MPI_Allreduce(MPI_IN_PLACE, scales.data(), 2, MPI_DOUBLE, MPI_MAX, BoutComm::get());
+    vort_tolerance = vort_atol + phi_rtol * scales[0];
+    const BoutReal roundoff =
+        128 * std::numeric_limits<BoutReal>::epsilon() * (scales[1] + phi_atol);
+    moment_threshold = 2.0 * mesh->GlobalNyNoBoundaries * mesh->GlobalNzNoBoundaries
+                       * roundoff * roundoff;
+  } else {
+    vort_tolerance = vort_atol + (phi_rtol * max(abs(Vort), true));
+  }
 
   int iteration = 0;
   LaggedMax<3> convergence;
+  LaggedPressureRecovery adaptive_convergence;
+  Field3D previous_defect = zeroFrom(Pi_sum);
+  std::array<BoutReal, 2> recovery_moments{};
+  BoutReal pressure_error = 0.0;
+  phi_relaxation_alpha = 1.0;
+  phi_relaxation_lambda = 0.0;
   std::array<BoutReal, 3> local_errors{};
   bool converged = false;
   try {
@@ -1133,7 +1165,43 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
       // Calculate pressure
       // E = Cv * P + (1/2) m n v^2 + K_\perp
       // Ensure that P does not go negative.
-      Pi_sum = floor((2. / 3) * (Eion - ion_KE_parallel - ion_KE_perp), 0.0);
+      if (!phi_relaxation_adaptive) {
+        Pi_sum = floor((2. / 3) * (Eion - ion_KE_parallel - ion_KE_perp), 0.0);
+      } else {
+        const Field3D target =
+            floor((2. / 3) * (Eion - ion_KE_parallel - ion_KE_perp), 0.0);
+        const Field3D defect = target - Pi_sum;
+        pressure_error = max(abs(defect) / (abs(Pi_sum) + phi_atol), false) / phi_rtol;
+        // The previous MAX and SUM requests are waited together after this
+        // iteration's potential solve, before applying its pressure update.
+        const auto moments = adaptive_convergence.previousMoments();
+        phi_relaxation_lambda =
+            moments[1] > moment_threshold ? moments[0] / moments[1] : 0.0;
+        if (!std::isfinite(phi_relaxation_lambda)) {
+          phi_relaxation_lambda = 0.0;
+        }
+        phi_relaxation_alpha = std::clamp(
+            2.0 / (2.0 - std::min(phi_relaxation_lambda, 0.0)), phi_relaxation_min, 1.0);
+        phi_relaxation_alpha_min =
+            std::min(phi_relaxation_alpha_min, phi_relaxation_alpha);
+        std::array<BoutReal, 2> local_moments{};
+        Field3D relaxed = copy(target);
+        if (radial_model.walls) {
+          BOUT_FOR(i, target.getRegion("RGN_NOBNDRY")) {
+            if ((mesh->firstX() && i.x() == mesh->xstart)
+                || (mesh->lastX() && i.x() == mesh->xend)) {
+              local_moments[0] += defect[i] * previous_defect[i];
+              local_moments[1] += previous_defect[i] * previous_defect[i];
+              relaxed[i] = Pi_sum[i] + phi_relaxation_alpha * defect[i];
+            }
+          }
+        }
+        Pi_sum = std::move(relaxed);
+        previous_defect = copy(defect);
+        // Store this iteration's local moments until the MAX errors below
+        // are ready, then post both reductions in the same rank order.
+        recovery_moments = local_moments;
+      }
 
       bout::ion_energy::applyNeumannPressureBoundary(Pi_sum);
       psi = pressure_weight * Pi_sum;
@@ -1153,32 +1221,50 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
               / vort_tolerance};
       // All ranks use the previous global errors after doing this iteration.
       // Convergence therefore takes at least two iterations.
-      if (convergence.previousConverged()) {
+      if (phi_relaxation_adaptive ? adaptive_convergence.previousConverged()
+                                  : convergence.previousConverged()) {
         converged = true;
         break;
       }
-      convergence.start(local_errors);
+      if (phi_relaxation_adaptive) {
+        adaptive_convergence.start(
+            {local_errors[0], local_errors[1], local_errors[2], pressure_error},
+            recovery_moments);
+      } else {
+        convergence.start(local_errors);
+      }
     }
   } catch (...) {
     convergence.wait();
+    adaptive_convergence.wait();
     throw;
   }
   convergence.wait();
+  adaptive_convergence.wait();
   recordThermalMargin();
   phi_iterations = std::min(iteration, phi_max_iterations);
   phi_iterations_max = std::max(phi_iterations_max, phi_iterations);
   if (!converged) {
     iteration = phi_max_iterations;
-    const auto global_errors = convergence.reduceCurrent(local_errors);
-    const BoutReal error = LaggedMax<3>::maximum(global_errors);
+    std::array<BoutReal, 4> global_errors{};
+    if (phi_relaxation_adaptive) {
+      global_errors = adaptive_convergence.reduceCurrent(
+          {local_errors[0], local_errors[1], local_errors[2], pressure_error});
+    } else {
+      const auto errors = convergence.reduceCurrent(local_errors);
+      std::copy(errors.begin(), errors.end(), global_errors.begin());
+    }
+    const BoutReal error = LaggedMax<4>::maximum(global_errors);
     phi_cap_error_max = std::max(phi_cap_error_max, error);
     if (error <= phi_accept_factor) {
       ++phi_cap_hits;
     } else {
       ++phi_rhs_fails;
-      throw BoutRhsFail("Potential recovery did not converge in {} iterations: "
-                        "normalised phi, psi, vorticity errors {}, {}, {}",
-                        iteration, global_errors[0], global_errors[1], global_errors[2]);
+      throw BoutRhsFail(
+          "Potential recovery did not converge in {} iterations: "
+          "normalised phi, psi, vorticity, raw pressure errors {}, {}, {}, {}",
+          iteration, global_errors[0], global_errors[1], global_errors[2],
+          global_errors[3]);
     }
   }
   phi_iterations = iteration;
@@ -1499,6 +1585,14 @@ void EvolveVorticityIonEnergy::calculateViscosity() {
 }
 
 void EvolveVorticityIonEnergy::outputVars(Options& state) {
+  for (const auto& [name, value] :
+       {std::pair{"ion_phi_relaxation_alpha", phi_relaxation_alpha},
+        std::pair{"ion_phi_relaxation_lambda", phi_relaxation_lambda},
+        std::pair{"ion_phi_relaxation_alpha_min", phi_relaxation_alpha_min}}) {
+    set_with_attrs(state[name], value,
+                   {{"time_dimension", "t"}, {"units", "1"}, {"conversion", 1.0}});
+  }
+  phi_relaxation_alpha_min = 1.0;
   if (balance.local.count({"thermal_e", "out_electric"})) {
     // Centred Div(phi*J) uses same-cell products; the force/current pair uses
     // cross products at sheaths. Its discrete identity should be

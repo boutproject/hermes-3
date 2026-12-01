@@ -46,3 +46,29 @@ Run it with:
 ```sh
 python tests/integrated/radial-wall-boundary/runtest --exe build/hermes-3
 ```
+
+## Adaptive potential recovery
+
+`[evolve_vorticity_ion_energy] phi_relaxation = adaptive` relaxes the pressure
+update only in cells adjacent to physical radial walls. Interior cells use the
+full recovered pressure. The default `none` retains the original update and
+convergence reductions.
+
+The factor is `clamp(2 / (2 - min(lambda, 0)), phi_relaxation_min, 1)`, where
+`lambda` is estimated from two successive wall pressure defects. The default
+minimum is 0.2 and must be in `(0, 1]`. The first two updates use factor one;
+positive estimates and negligible defect norms also select one. SUM moments and
+MAX errors are posted together and waited one iteration later. Convergence
+includes the raw pressure defect, so relaxation cannot hide an unconverged
+pressure update. Recovery caps and recoverable RHS failures retain their usual
+meaning.
+
+`ion_phi_relaxation_alpha` and `ion_phi_relaxation_lambda` report the last call,
+and `ion_phi_relaxation_alpha_min` reports the minimum factor since the last
+output. These scalars are saved even with diagnostics disabled.
+
+The negligible-defect cutoff scales with the pressure magnitude, machine
+precision and the number of wall cells. This prevents a converged state from
+interpreting solver roundoff as an oscillatory pressure mode. The direct
+`wall-recovery` MPI test compares the same prescribed initial state before time
+integration and checks relaxation factors across decompositions.

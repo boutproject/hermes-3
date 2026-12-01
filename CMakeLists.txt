@@ -551,7 +551,17 @@ if(HERMES_TESTS)
                  tests/integrated/fv-xz-solver/solver.cxx)
   target_link_libraries(hermes_fv_xz_solver_test PRIVATE bout++::bout++
                                                          hermes-3-lib)
+  add_executable(hermes_wall_recovery_test
+                 tests/integrated/wall-recovery/recovery.cxx)
+  target_link_libraries(hermes_wall_recovery_test PRIVATE bout++::bout++
+                                                          hermes-3-lib)
   if(Python3_EXECUTABLE)
+    hermes_add_integrated_test(
+      wall-recovery INTERPRETER ${Python3_EXECUTABLE} ARGUMENTS --exe
+      $<TARGET_FILE:hermes_wall_recovery_test>)
+    set_tests_properties(
+      wall-recovery PROPERTIES PROCESSORS 16 TIMEOUT 600 LABELS
+                               "integration;energy;ci")
     set(FV_METRIC_ARGUMENTS)
     if(BOUT_USE_METRIC_3D)
       list(APPEND FV_METRIC_ARGUMENTS --metric3d)
