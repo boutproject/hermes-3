@@ -8,6 +8,7 @@
 #include "../../include/evolve_pressure.hxx"
 #include "../../include/evolve_vorticity_ion_energy.hxx"
 #include "../../include/polarisation_drift.hxx"
+#include "../../include/radial_wall.hxx"
 #include "../../include/sound_speed.hxx"
 
 #include <bout/bout_types.hxx>
@@ -175,7 +176,8 @@ TEST_F(EvolveVorticityIonEnergyTest, AdaptiveContractingRecoveryKeepsFullUpdates
     options["test"]["phi_relaxation"] = mode;
     IonEnergyTestSystem component("test", options, &solver);
     declareSpecies(component);
-    solver.setState({{"Vort", Field3D{0.0}}, {"Eion", Field3D{3.0}}});
+    const Field3D energy = FieldFactory::get()->create3D("3+0.001*cos(z)", nullptr, mesh);
+    solver.setState({{"Vort", Field3D{-0.01}}, {"Eion", energy}});
     auto state = makeState();
     component.transform(state);
     outputs.push_back(diagnostics(component));
@@ -203,6 +205,144 @@ TEST_F(EvolveVorticityIonEnergyTest, AdaptiveRecoveryCapStillThrowsRecoverableFa
   state = makeState();
   EXPECT_THROW(component.transform(state), BoutRhsFail);
   EXPECT_EQ(diagnostics(component)["ion_phi_rhs_fails"].as<int>(), 1);
+}
+
+TEST_F(EvolveVorticityIonEnergyTest, CoreWallOptionsProjectStateAndSetConsistentRates) {
+  mesh->getCoordinates()->setNon_uniform(false);
+  using Metric = Coordinates::FieldMetric;
+  const auto expression = [&](const char* text) {
+    return FieldFactory::get()->create3D(text, nullptr, mesh);
+  };
+  const auto metric = [&](const char* text) {
+#if BOUT_USE_METRIC_3D
+    return Metric{expression(text)};
+#else
+    return Metric{FieldFactory::get()->create2D(text, nullptr, mesh)};
+#endif
+  };
+  auto* coord = mesh->getCoordinates();
+  coord->setJ(metric("1+0.2*cos(y)"));
+  coord->setContravariantMetricTensor(
+      ContravariantMetricTensor{metric("1.1+0.1*sin(y)"), Metric{1.0}, Metric{1.0},
+                                Metric{0.0}, Metric{0.0}, Metric{0.0}});
+  Options::root()["Vort"]["function"].force(std::string{"0.02+0.001*sin(z)*cos(y)"});
+  Options::root()["Vort"]["bndry_all"].force(std::string{"neumann"});
+  Options::root()["Eion"]["function"].force(std::string{"20+0.01*cos(z)+0.001*cos(y)"});
+  Options::root()["Eion"]["bndry_all"].force(std::string{"neumann"});
+  const Field3D initial_phi = expression("0.3+0.04*cos(y)+0.05*x");
+  BoutReal weight = 0.0, weighted_phi = 0.0;
+  for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+    for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+      const BoutReal area =
+          bout::ion_energy::radialWallArea(*coord, mesh->xstart, mesh->xstart - 1, y, z);
+      weight += area;
+      weighted_phi +=
+          area * 0.5
+          * (initial_phi(mesh->xstart, y, z) + initial_phi(mesh->xstart - 1, y, z));
+    }
+  }
+  const BoutReal projected = weighted_phi / weight;
+  for (const auto* mode : {"no_slip_core_average", "no_slip_core_zero_current"}) {
+    FakeSolver solver;
+    auto options = makeOptions();
+    options["test"]["radial_boundary"] = mode;
+    options["test"]["initial_phi"] = "0.3+0.04*cos(y)+0.05*x";
+    options["test"]["phi_solver"] = "fv";
+    options["polarisation_drift"]["chi_solver"] = "fv";
+    IonEnergyTestSystem component("test", options, &solver);
+    declareSpecies(component);
+    const Field3D stored = solver.getState()["Vort"].as<Field3D>();
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+        EXPECT_NEAR(stored(mesh->xstart - 1, y, z), projected, 1e-14);
+      }
+    }
+    auto state = makeState();
+    state["fields"]["DivJextra"] = expression("0.03+0.01*x+0.005*cos(y)*cos(z)");
+    component.transform(state);
+    component.finally(state);
+    auto output = diagnostics(component);
+    EXPECT_GT(output["ion_core_wall_projection_change"].as<BoutReal>(), 0.0);
+    EXPECT_DOUBLE_EQ(output["ion_core_wall_potential_spread"].as<BoutReal>(), 0.0);
+    const Field3D rate = solver.getTimeDerivs()["Vort"].as<Field3D>();
+    const Field3D chi = state["fields"]["ion_chi"].as<Field3D>();
+    BoutReal expected_rate = output["ion_core_wall_rate"].as<BoutReal>();
+    if (std::string{mode} == "no_slip_core_average") {
+      const Field3D phi = state["fields"]["phi"].as<Field3D>();
+      BoutReal weighted_rate = 0.0;
+      for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+        for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+          const BoutReal area = bout::ion_energy::radialWallArea(*coord, mesh->xstart,
+                                                                 mesh->xstart - 1, y, z);
+          weighted_rate += area * 0.4
+                           * sqrt(0.5
+                                  * (coord->g11()(mesh->xstart, y, z)
+                                     + coord->g11()(mesh->xstart - 1, y, z)))
+                           * 2 * (phi(mesh->xstart, y, z) - projected)
+                           / coord->dx()(mesh->xstart, y, z);
+        }
+      }
+      expected_rate = weighted_rate / weight;
+    } else {
+      BoutReal current = 0.0, power = 0.0;
+      for (const auto* channel : {"chi", "reynolds", "viscous", "other"}) {
+        current +=
+            output[std::string{"wall_current_core_"} + channel + "_net"].as<BoutReal>();
+        power +=
+            output[std::string{"wall_power_core_"} + channel + "_phi"].as<BoutReal>();
+      }
+      EXPECT_LT(std::abs(current / SI::qe), 1e-12);
+      EXPECT_LT(std::abs(power / SI::qe), 1e-12);
+      EXPECT_GT(std::abs(expected_rate), 1e-8);
+    }
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      BoutReal chi_midpoint = 0.0;
+      for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+        EXPECT_NEAR(rate(mesh->xstart - 1, y, z), expected_rate, 1e-12);
+        chi_midpoint += 0.5 * (chi(mesh->xstart - 1, y, z) + chi(mesh->xstart, y, z));
+      }
+      EXPECT_NEAR(chi_midpoint / mesh->LocalNz, expected_rate, 1e-12);
+    }
+  }
+}
+
+TEST_F(EvolveVorticityIonEnergyTest, CoreWallOptionsWithoutCoreReproduceNoSlipBitwise) {
+  static_cast<FakeMesh*>(mesh)->ix_separatrix = 0;
+  mesh->getCoordinates()->setNon_uniform(false);
+  std::vector<Options> outputs, derivatives;
+  for (const auto* mode :
+       {"no_slip", "no_slip_core_average", "no_slip_core_zero_current"}) {
+    FakeSolver solver;
+    auto options = makeOptions();
+    options["test"]["radial_boundary"] = mode;
+    options["test"]["phi_solver"] = "fv";
+    options["polarisation_drift"]["chi_solver"] = "fv";
+    IonEnergyTestSystem component("test", options, &solver);
+    declareSpecies(component);
+    solver.setState({{"Vort", Field3D{0.001}}, {"Eion", Field3D{3.0}}});
+    auto state = makeState();
+    component.transform(state);
+    component.finally(state);
+    outputs.push_back(diagnostics(component));
+    derivatives.push_back(solver.getTimeDerivs());
+  }
+  for (size_t n = 1; n < outputs.size(); ++n) {
+    for (const auto* name : {"phi", "ion_pressure_potential", "Tion", "ion_chi"}) {
+      const Field3D reference = outputs[0][name].as<Field3D>();
+      const Field3D other = outputs[n][name].as<Field3D>();
+      for (const auto& i : reference.getRegion("RGN_ALL")) {
+        EXPECT_DOUBLE_EQ(reference[i], other[i]);
+      }
+    }
+    for (const auto* name : {"Vort", "Eion"}) {
+      const Field3D reference = derivatives[0][name].as<Field3D>();
+      const Field3D other = derivatives[n][name].as<Field3D>();
+      for (const auto& i :
+           reference.getRegion(std::string{name} == "Vort" ? "RGN_ALL" : "RGN_NOBNDRY")) {
+        EXPECT_DOUBLE_EQ(reference[i], other[i]);
+      }
+    }
+  }
 }
 
 TEST_F(EvolveVorticityIonEnergyTest, FVAndSpectralRecoveryHaveTheSameFixedPoint) {

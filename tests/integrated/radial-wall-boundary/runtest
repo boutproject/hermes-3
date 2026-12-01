@@ -13,7 +13,11 @@ from ion_energy_test import launch, parser
 
 HERE = Path(__file__).resolve().parent
 cli = parser(__doc__)
-cli.add_argument("--phase", choices=("all", "diagnostics", "recovery"), default="all")
+cli.add_argument(
+    "--phase",
+    choices=("all", "diagnostics", "recovery", "core", "policy", "fallback"),
+    default="all",
+)
 args = cli.parse_args()
 template = HERE.parent / "fv-ion-energy/data/BOUT.inp"
 
@@ -140,3 +144,128 @@ if args.phase in ("all", "recovery"):
         for name in ("phi", "ion_pressure_potential", "Tion"):
             np.testing.assert_allclose(relaxed[name], other[name], rtol=0, atol=1e-9)
     print("Adaptive recovery fixed point, iteration cost and rank checks passed")
+
+if args.phase in ("all", "core"):
+    for mode in ("no_slip_core_average", "no_slip_core_zero_current"):
+        deltas = (
+            f"evolve_vorticity_ion_energy:radial_boundary={mode}",
+            "evolve_vorticity_ion_energy:phi_boundary_velocity=100",
+            "evolve_vorticity_ion_energy:initial_phi=0.2+0.04*cos(y)+0.02*x",
+        )
+        reference = None
+        for nproc, nxpe in ((4, 1), (8, 2), (16, 4)):
+            data, names = run(f"{mode}-{nxpe}x4", nproc, nxpe, overrides=deltas)
+            assert float(data.ion_core_wall_potential_spread.max()) < 1e-12
+            assert float(data.ion_core_wall_projection_change.max()) > 0
+            log = (args.output_root / f"{mode}-{nxpe}x4/run.log").read_text()
+            assert "Core wall potential projection maximum change:" in log
+            # This topology's core spans physical Y indices [8,24).
+            chi_midpoint = 0.5 * (
+                data.ion_chi.isel(x=1, y=slice(8, 24))
+                + data.ion_chi.isel(x=2, y=slice(8, 24))
+            )
+            rate = data.phi_wall_rate.isel(x=1, y=slice(8, 24)).mean("z")
+            np.testing.assert_allclose(chi_midpoint.mean("z"), rate, rtol=0, atol=1e-12)
+            if mode.endswith("zero_current"):
+                current = sum(
+                    data[f"wall_current_core_{channel}_net"]
+                    for channel in ("chi", "reynolds", "viscous", "other")
+                )
+                power = sum(
+                    data[f"wall_power_core_{channel}_phi"]
+                    for channel in ("chi", "reynolds", "viscous", "other")
+                )
+                magnitude = sum(
+                    abs(data[f"wall_current_core_{channel}_ac"])
+                    for channel in ("chi", "reynolds", "viscous", "other")
+                )
+                assert float((abs(current) / (1 + magnitude)).max()) < 1e-12
+                assert float(abs(power).max()) < 1e-10
+            else:
+                meta = data.attrs["metadata"]
+                phi0 = data.phi.isel(x=2, y=slice(8, 24)).mean("z")
+                phiw = 0.5 * (data.phi.isel(x=1, y=slice(8, 24)).mean("z") + phi0)
+
+                def metric(name, x, source=data):
+                    return source[name].isel(x=x, y=slice(8, 24))
+
+                normal = np.sqrt(0.5 * (metric("g11", 1) + metric("g11", 2)))
+                area = (
+                    0.5
+                    * (metric("J", 1) + metric("J", 2))
+                    * normal
+                    * metric("dy", 2)
+                    * metric("dz", 2)
+                )
+                raw = (
+                    100
+                    / (meta["rho_s0"] * meta["Omega_ci"])
+                    * normal
+                    * 2
+                    * (phi0 - phiw)
+                    / metric("dx", 2)
+                )
+                expected = (raw * area).sum("y") / area.sum("y")
+                np.testing.assert_allclose(
+                    rate.mean("y"), expected, rtol=1e-10, atol=1e-12
+                )
+            if reference is not None:
+                for name in ("phi", "ion_chi", "Tion", *names):
+                    np.testing.assert_allclose(
+                        reference[name], data[name], rtol=1e-10, atol=1e-10
+                    )
+            reference = data
+if args.phase in ("all", "core", "policy"):
+    # Preserve the existing open particle policy and measure its X-Y wall flux.
+    policy, _ = run(
+        "core-open-poloidal",
+        8,
+        2,
+        overrides=(
+            "evolve_vorticity_ion_energy:radial_boundary=no_slip_core_average",
+            "evolve_vorticity_ion_energy:phi_boundary_velocity=100",
+            "evolve_vorticity_ion_energy:initial_phi=0.2+0.04*cos(y)+0.02*x",
+            "mesh:Btxy=0.2",
+            "mesh:Bxy=sqrt(mesh:Bpxy^2+0.2^2)",
+            "initial:nd=(0.0005+0.5*x^4)*(1+0.1*sin(y))",
+            "d+:bndry_flux=true",
+            "d+:poloidal_flows=true",
+        ),
+    )
+    flux = float(abs(policy["wall_exb_particle_core_d+_xy"]).max())
+    meta = policy.attrs["metadata"]
+    particle_unit = meta["Nnorm"] * meta["Omega_ci"] * meta["rho_s0"] ** 3
+    assert float(abs(policy.g23).max()) > 1e-12
+    assert flux / particle_unit > 1e-12
+    assert (
+        float(abs(policy["wall_exb_particle_core_d+_xz"]).max()) / particle_unit < 1e-12
+    )
+    assert float(abs(policy.wall_exb_energy_core_Eion_xy).max()) == 0
+    np.testing.assert_array_equal(
+        policy.wall_exb_particle_core_e_xy, policy["wall_exb_particle_core_d+_xy"]
+    )
+    print(
+        f"Open d+ X-Y core wall particle flux: {flux:.9g} s^-1; Eion wall flux stays closed"
+    )
+if args.phase in ("all", "core", "fallback"):
+    baseline = None
+    for mode in ("no_slip", "no_slip_core_average", "no_slip_core_zero_current"):
+        data, _ = run(
+            f"no-core-{mode}",
+            8,
+            2,
+            overrides=(
+                f"evolve_vorticity_ion_energy:radial_boundary={mode}",
+                "evolve_vorticity_ion_energy:phi_boundary_velocity=100",
+                "mesh:ixseps1=0",
+                "mesh:ixseps2=0",
+            ),
+        )
+        if baseline is None:
+            baseline = data
+        else:
+            for name in ("phi", "ion_chi", "Eion", "Vort", "Nd+", "Nimpurity", "Pe"):
+                np.testing.assert_array_equal(baseline[name], data[name])
+    print(
+        "Mixed-topology core projection, rate, current, policy and fallback checks passed"
+    )

@@ -109,6 +109,11 @@ private:
   std::map<std::string, Field3D> wall_currents;
   Field3D wall_phi, wall_psi, wall_slice_source;
   std::vector<BoutReal> wall_rate_inner, wall_rate_outer;
+  bool core_row{false}, core_zero_current{false};
+  int core_x_root{0};
+  Field3D core_unit_response;
+  BoutReal core_conductance{0.0};
+  void initialiseCoreResponse();
   void transformConservative(GuardedOptions& state);
   void solveConservativePotential(const Field3D& rhs, const Field3D& surviving_current);
   void outputConservative(Options& state);

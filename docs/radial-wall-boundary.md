@@ -34,7 +34,9 @@ These fields use the normal conversion metadata.
 
 Ion-energy recovery also saves `wall_exb_particle_<category>_<species>_{xz,xy}`
 and `wall_exb_energy_<category>_<species>_{xz,xy}`. The density reconstruction
-uses each species' existing `bndry_flux` and `poloidal_flows` options. Individual
+uses each species' existing `bndry_flux` and `poloidal_flows` options. The
+quasineutral electron fluxes are the charge-weighted sum of ion fluxes; neutral
+species have zero ExB flux. Individual
 ion-energy partitions and `Eion` use the aggregate energy advection policy:
 closed radial faces. All these reductions and the ExB diagnostic reconstruction
 run only at output times; requesting diagnostics preserves the RHS.
@@ -72,3 +74,32 @@ precision and the number of wall cells. This prevents a converged state from
 interpreting solver roundoff as an oscillatory pressure mode. The direct
 `wall-recovery` MPI test compares the same prescribed initial state before time
 integration and checks relaxation factors across decompositions.
+
+## Common core wall potentials
+
+`radial_boundary = no_slip_core_average` uses one potential and one rate on the
+inner closed-Y boundary. The potential is initially projected onto its
+`J sqrt(g11) dy dz` area-weighted average, including when loading a restart with
+encoded wall state. The maximum change is logged. The wall rate is the
+area-weighted average of the existing no-slip rates. PF and outer walls retain
+their individual no-slip rates.
+
+`radial_boundary = no_slip_core_zero_current` instead selects that common rate
+to make the sum of all core wall current channels zero. It requires `chi_solver
+= fv` and Neumann AC chi boundaries. A unit core-wall response is solved once
+at startup. Each RHS evaluation solves with core rate zero, measures the core
+current with the diagnostic face function, and adds the scaled unit response.
+The rate is reduced only on the first-X closed-surface communicator and
+broadcast along each core Y row's X communicator; PF rows participate in
+neither the broadcast nor the superposition.
+
+Both options require the usual positive `phi_boundary_velocity` for PF and
+outer walls. With no core wall, they log the fallback and behave as `no_slip`.
+`ion_core_wall_potential_spread`, `ion_core_wall_projection_change` and
+`ion_core_wall_rate` check the common wall state in SI units. The DC chi wall
+value equals the evolved potential rate; the pressure-potential wall rate
+remains omitted from this closure.
+
+The optional `initial_phi` expression sets the initial potential in units of
+`Tnorm`, including the midpoints encoded at conducting walls. Its default is
+zero; a restart overrides the initial potential.

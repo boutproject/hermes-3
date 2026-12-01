@@ -13,6 +13,7 @@ from ion_energy_test import launch, parser
 
 HERE = Path(__file__).resolve().parent
 cli = parser(__doc__)
+cli.add_argument("--phase", choices=("all", "baseline", "core"), default="all")
 args = cli.parse_args()
 template = HERE / "data/BOUT.inp"
 scalars = (
@@ -51,7 +52,17 @@ wall_scalars = (
 scalars += wall_scalars
 
 
-def run(label, nproc=1, nxpe=1, *, phi="fv", chi="fv", diagnose=True, cap=False):
+def run(
+    label,
+    nproc=1,
+    nxpe=1,
+    *,
+    phi="fv",
+    chi="fv",
+    diagnose=True,
+    cap=False,
+    boundary="fixed",
+):
     overrides = [
         f"NXPE={nxpe}",
         "mesh:ny=8",
@@ -66,6 +77,11 @@ def run(label, nproc=1, nxpe=1, *, phi="fv", chi="fv", diagnose=True, cap=False)
         f"evolve_vorticity_ion_energy:diagnose={str(diagnose).lower()}",
         f"polarisation_drift:diagnose={str(diagnose).lower()}",
     ]
+    if boundary != "fixed":
+        overrides += [
+            f"evolve_vorticity_ion_energy:radial_boundary={boundary}",
+            "evolve_vorticity_ion_energy:phi_boundary_velocity=1",
+        ]
     if cap:
         overrides += [
             "evolve_vorticity_ion_energy:phi_max_iterations=1",
@@ -148,28 +164,42 @@ def run(label, nproc=1, nxpe=1, *, phi="fv", chi="fv", diagnose=True, cap=False)
     return ds
 
 
-reference = run("fv-1")
-for nproc, nxpe in ((2, 2), (4, 4), (4, 2), (8, 4)):
-    other = run(f"fv-{nproc}-{nxpe}", nproc, nxpe)
-    np.testing.assert_array_equal(
-        reference.ion_phi_iterations, other.ion_phi_iterations
-    )
-    for name in ("phi", "ion_chi", "Tion", "Eion", "Vort"):
-        np.testing.assert_allclose(reference[name], other[name], rtol=0, atol=1e-10)
-    for name in wall_scalars:
-        np.testing.assert_allclose(reference[name], other[name], rtol=1e-11, atol=1e-11)
-for name, phi, chi in (
-    ("spectral-chi", "fv", "spectral"),
-    ("spectral-phi", "spectral", "fv"),
-):
-    other = run(name, phi=phi, chi=chi)
-    # Compare the same initial evolved state, before transport can diverge.
-    for field in ("phi", "ion_pressure_potential", "Tion", "ion_chi"):
-        np.testing.assert_allclose(
-            reference[field].isel(t=0), other[field].isel(t=0), rtol=0, atol=1e-10
+if args.phase in ("all", "baseline"):
+    reference = run("fv-1")
+    for nproc, nxpe in ((2, 2), (4, 4), (4, 2), (8, 4)):
+        other = run(f"fv-{nproc}-{nxpe}", nproc, nxpe)
+        np.testing.assert_array_equal(
+            reference.ion_phi_iterations, other.ion_phi_iterations
         )
-quiet = run("diagnostics-off", diagnose=False)
-for field in ("phi", "Eion", "Vort", "Nd+", "Nimpurity", "Pe"):
-    np.testing.assert_allclose(reference[field], quiet[field], rtol=0, atol=1e-12)
-run("accepted-cap", 4, 2, cap=True)
-print("Walled solver agreement, stopping, output and balance checks passed")
+        for name in ("phi", "ion_chi", "Tion", "Eion", "Vort"):
+            np.testing.assert_allclose(reference[name], other[name], rtol=0, atol=1e-10)
+        for name in wall_scalars:
+            np.testing.assert_allclose(
+                reference[name], other[name], rtol=1e-11, atol=1e-11
+            )
+    for name, phi, chi in (
+        ("spectral-chi", "fv", "spectral"),
+        ("spectral-phi", "spectral", "fv"),
+    ):
+        other = run(name, phi=phi, chi=chi)
+        for field in ("phi", "ion_pressure_potential", "Tion", "ion_chi"):
+            np.testing.assert_allclose(
+                reference[field].isel(t=0), other[field].isel(t=0), rtol=0, atol=1e-10
+            )
+    quiet = run("diagnostics-off", diagnose=False)
+    for field in ("phi", "Eion", "Vort", "Nd+", "Nimpurity", "Pe"):
+        np.testing.assert_allclose(reference[field], quiet[field], rtol=0, atol=1e-12)
+    run("accepted-cap", 4, 2, cap=True)
+    print("Walled solver agreement, stopping, output and balance checks passed")
+
+if args.phase in ("all", "core"):
+    for mode in ("no_slip_core_average", "no_slip_core_zero_current"):
+        data = run(mode, 4, 2, boundary=mode)
+        assert float(data.ion_core_wall_potential_spread.max()) < 1e-12
+        if mode.endswith("zero_current"):
+            net = sum(
+                data[f"wall_current_core_{channel}_net"]
+                for channel in ("chi", "reynolds", "viscous", "other")
+            )
+            assert float(abs(net).max()) < 1e-10
+    print("Core wall energy and particle balances passed")

@@ -480,7 +480,7 @@ if(HERMES_TESTS)
         --exe
         $<TARGET_FILE:${PROJECT_NAME}>)
       set_tests_properties(
-        fv-ion-energy PROPERTIES PROCESSORS 4 TIMEOUT 300 LABELS
+        fv-ion-energy PROPERTIES PROCESSORS 8 TIMEOUT 900 LABELS
                                  "integration;energy;ci")
       hermes_add_integrated_test(
         radial-wall-boundary
@@ -493,7 +493,7 @@ if(HERMES_TESTS)
         --exe
         $<TARGET_FILE:${PROJECT_NAME}>)
       set_tests_properties(
-        radial-wall-boundary PROPERTIES PROCESSORS 16 TIMEOUT 600 LABELS
+        radial-wall-boundary PROPERTIES PROCESSORS 16 TIMEOUT 1800 LABELS
                                         "integration;energy;ci")
       if(HERMES_ION_ENERGY_MMS)
         hermes_add_integrated_test(

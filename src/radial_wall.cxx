@@ -29,6 +29,12 @@ void eachWall(Mesh* m, Function function) {
 }
 } // namespace
 
+BoutReal radialWallArea(const Coordinates& coord, int cell, int guard, int y, int z) {
+  return 0.5 * (coord.J()(cell, y, z) + coord.J()(guard, y, z))
+         * sqrt(0.5 * (coord.g11()(cell, y, z) + coord.g11()(guard, y, z)))
+         * coord.dy()(cell, y, z) * coord.dz()(cell, y, z);
+}
+
 std::map<std::string, Field3D> radialWallFaceFluxes(const Field3D& chi_x,
                                                     const Field3D& reynolds_x,
                                                     const Field3D& viscous_x,

@@ -35,7 +35,9 @@ def run(label, nproc, nxpe, overrides=()):
         f"NXPE={nxpe}",
         *overrides,
     ]
-    completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    completed = subprocess.run(
+        command, capture_output=True, text=True, timeout=120, check=False
+    )
     log = completed.stdout + completed.stderr
     (directory / "run.log").write_text(log)
     assert completed.returncode == 0, log

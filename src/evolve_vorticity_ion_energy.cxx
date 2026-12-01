@@ -29,6 +29,8 @@
 #include "../include/hermes_utils.hxx"
 #include "../include/lagged_max.hxx"
 #include "../include/permissions.hxx"
+#include "../include/radial_wall.hxx"
+#include <bout/field_factory.hxx>
 
 #include <algorithm>
 #include <cmath>
@@ -806,13 +808,26 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
   using bout::ion_energy::RadialBoundary;
   radial_model.walls = !mesh->periodicX;
   radial_model.mode = options["radial_boundary"]
-                          .doc("Radial wall model: fixed, free_slip or no_slip")
+                          .doc("Radial wall model: fixed, free_slip, no_slip, "
+                               "no_slip_core_average or no_slip_core_zero_current")
                           .withDefault(RadialBoundary::fixed);
-  radial_model.evolve_wall_potential = radial_model.mode == RadialBoundary::no_slip;
+  core_wall_owner = radial_model.walls && mesh->firstX() && mesh->periodicY(mesh->xstart);
+  uniform_core_wall = radial_model.mode == RadialBoundary::no_slip_core_average
+                      || radial_model.mode == RadialBoundary::no_slip_core_zero_current;
+  if (uniform_core_wall) {
+    int present = core_wall_owner ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &present, 1, MPI_INT, MPI_MAX, BoutComm::get());
+    if (!present) {
+      output_info.write("{}: no core wall; using no_slip\n", name);
+      uniform_core_wall = false;
+      radial_model.mode = RadialBoundary::no_slip;
+    }
+  }
+  radial_model.evolve_wall_potential =
+      radial_model.mode == RadialBoundary::no_slip || uniform_core_wall;
   radial_model.vorticity_wall_zero = radial_model.mode == RadialBoundary::free_slip;
   radial_model.viscous_wall_flux = radial_model.vorticity_wall_zero;
-  radial_model.core_flux_surface_average =
-      radial_model.walls && mesh->firstX() && mesh->periodicY(mesh->xstart);
+  radial_model.core_flux_surface_average = core_wall_owner && !uniform_core_wall;
 
   // These flags are owned by the wall model, including when X is periodic.
   // Reject before creating a solver, which would otherwise consume the setting.
@@ -873,10 +888,20 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
   solver->add(Vort, "Vort");
   solver->add(Eion, "Eion");
 
+  if (options.isSet("initial_phi")) {
+    phi = FieldFactory::get()->create3D(
+        options["initial_phi"]
+            .doc("Initial potential expression in units of Tnorm")
+            .as<std::string>(),
+        nullptr, mesh);
+    phi_guess = copy(phi);
+  }
+
   if (radial_model.walls) {
     swap(static_cast<FieldData&>(Vort), static_cast<FieldData&>(vorticity));
     ddt(Vort).copyBoundary(Vort);
     initialiseBoundaryState();
+    projectCoreBoundaryState();
   }
 
   const auto* coord = mesh->getCoordinates();
@@ -1192,7 +1217,9 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
                 || (mesh->lastX() && i.x() == mesh->xend)) {
               local_moments[0] += defect[i] * previous_defect[i];
               local_moments[1] += previous_defect[i] * previous_defect[i];
-              relaxed[i] = Pi_sum[i] + phi_relaxation_alpha * defect[i];
+              if (phi_relaxation_alpha != 1.0) {
+                relaxed[i] = Pi_sum[i] + phi_relaxation_alpha * defect[i];
+              }
             }
           }
         }
@@ -1431,6 +1458,14 @@ void EvolveVorticityIonEnergy::finally(const Options& state) {
   // The completed potential includes the sheath's guards. Keep it for output
   // too, so saved target work can be checked against the numerical expression.
   phi = get<Field3D>(state["fields"]["phi"]);
+  if (uniform_core_wall && core_wall_owner
+      && radial_model.mode
+             == bout::ion_energy::RadialBoundary::no_slip_core_zero_current) {
+    const Field3D rates = get<Field3D>(state["fields"]["ion_wall_rate"]);
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      wall_rate_inner[static_cast<size_t>(y)] = rates(mesh->xstart - 1, y, 0);
+    }
+  }
   ion_phi_dissipation = zeroFrom(phi);
   if (phi_dissipation) {
     if (!state.isSet("sound_speed")) {
@@ -1585,6 +1620,7 @@ void EvolveVorticityIonEnergy::calculateViscosity() {
 }
 
 void EvolveVorticityIonEnergy::outputVars(Options& state) {
+  outputCoreWallState(state);
   for (const auto& [name, value] :
        {std::pair{"ion_phi_relaxation_alpha", phi_relaxation_alpha},
         std::pair{"ion_phi_relaxation_lambda", phi_relaxation_lambda},
@@ -1899,9 +1935,11 @@ void EvolveVorticityIonEnergy::outputExBWallFluxes(Options& output) const {
   const BoutReal power_unit = SI::qe * get<BoutReal>(output["Tnorm"]) * particle_unit;
   const auto report = [&](const std::string& quantity, const std::string& species,
                           const Field3D& field, bool open, bool poloidal) {
-    ExBWallFluxes faces;
+    ExBWallFluxes faces{zeroFrom(field), zeroFrom(field)};
     // This is an output-only replay of the production reconstruction.
-    Div_n_bxGrad_f_B_XPPM(field, phi, open, poloidal, true, nullptr, &faces);
+    if (open && !mesh->periodicX) {
+      Div_n_bxGrad_f_B_XPPM(field, phi, open, poloidal, true, nullptr, &faces);
+    }
     BoutReal totals[6]{};
     if (!mesh->periodicX) {
       for (bool inner : {true, false}) {
@@ -1940,15 +1978,28 @@ void EvolveVorticityIonEnergy::outputExBWallFluxes(Options& output) const {
   forAllIons(exb_species, [&](const Options& species) {
     ion_mass += species["AA"].as<BoutReal>() * species["density"].as<Field3D>();
   });
+  bool quasineutral_electrons = false;
   for (const auto& [name, species] : exb_species.getChildren()) {
     if (!species.isSet("density")) {
       continue;
     }
     Options config = exb_settings.isSection(name) ? exb_settings[name].copy() : Options{};
     const Field3D density = species["density"].as<Field3D>();
-    report("particle", name, density, config["bndry_flux"].withDefault<bool>(true),
-           config["poloidal_flows"].withDefault<bool>(
-               exb_settings.isSection(name) ? true : poloidal_flows));
+    const bool charged =
+        species.isSet("charge") && std::abs(species["charge"].as<BoutReal>()) > 1e-5;
+    const bool derived_electron =
+        name == "e"
+        && config["type"].withDefault(std::string{}).find("quasineutral")
+               != std::string::npos;
+    if (derived_electron) {
+      quasineutral_electrons = true;
+    } else {
+      report("particle", name, density,
+             charged && config["bndry_flux"].withDefault<bool>(true),
+             charged
+                 && config["poloidal_flows"].withDefault<bool>(
+                     exb_settings.isSection(name) ? true : poloidal_flows));
+    }
     if (name == "e" || !species.isSet("charge") || !species.isSet("pressure")
         || std::abs(species["charge"].as<BoutReal>()) < 1e-5) {
       continue;
@@ -1963,7 +2014,114 @@ void EvolveVorticityIonEnergy::outputExBWallFluxes(Options& output) const {
     }
     report("energy", name, energy, false, poloidal_flows);
   }
+  if (quasineutral_electrons) {
+    for (const auto* category : {"core", "pf", "outer"}) {
+      for (const auto* direction : {"xz", "xy"}) {
+        BoutReal flux = 0.0;
+        for (const auto& [name, species] : exb_species.getChildren()) {
+          if (name == "e" || !species.isSet("density") || !species.isSet("charge")) {
+            continue;
+          }
+          const BoutReal charge = species["charge"].as<BoutReal>();
+          if (std::abs(charge) > 1e-5) {
+            flux += charge
+                    * output[std::string{"wall_exb_particle_"} + category + "_" + name
+                             + "_" + direction]
+                          .as<BoutReal>();
+          }
+        }
+        set_with_attrs(
+            output[std::string{"wall_exb_particle_"} + category + "_e_" + direction],
+            flux,
+            {{"time_dimension", "t"},
+             {"units", "s^-1"},
+             {"conversion", 1.0},
+             {"description", "Quasineutral electron density flux: "
+                             "charge-weighted ion ExB wall fluxes"}});
+      }
+    }
+  }
   report("energy", "Eion", Eion, false, poloidal_flows);
+}
+
+void EvolveVorticityIonEnergy::projectCoreBoundaryState() {
+  if (!uniform_core_wall) {
+    return;
+  }
+  std::array<BoutReal, 2> status{};
+  // This is the same first-X closed-surface guard as the vorticity component.
+  if (mesh->firstX() && mesh->periodicY(mesh->xstart)) {
+    const auto* coord = mesh->getCoordinates();
+    const int guard = mesh->xstart - 1;
+    BoutReal weighted[2]{};
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+        const BoutReal area =
+            bout::ion_energy::radialWallArea(*coord, mesh->xstart, guard, y, z);
+        weighted[0] += area * Vort(guard, y, z);
+        weighted[1] += area;
+      }
+    }
+    MPI_Comm comm_inner = mesh->getYcomm(0);
+    MPI_Allreduce(MPI_IN_PLACE, weighted, 2, MPI_DOUBLE, MPI_SUM, comm_inner);
+    if (!(weighted[1] > 0) || !std::isfinite(weighted[0] / weighted[1])) {
+      status[1] = 1;
+    } else {
+      const BoutReal average = weighted[0] / weighted[1];
+      for (int x = 0; x < mesh->xstart; ++x) {
+        for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+          for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+            status[0] = std::max(status[0], std::abs(Vort(x, y, z) - average));
+            Vort(x, y, z) = average;
+          }
+        }
+      }
+    }
+  }
+  MPI_Allreduce(MPI_IN_PLACE, status.data(), 2, MPI_DOUBLE, MPI_MAX, BoutComm::get());
+  if (status[1] != 0) {
+    throw BoutException("Core wall projection requires finite positive face areas");
+  }
+  core_projection_change = std::max(core_projection_change, status[0]);
+  output_info.write("Core wall potential projection maximum change: {} (normalised)\n",
+                    status[0]);
+}
+
+void EvolveVorticityIonEnergy::outputCoreWallState(Options& output) const {
+  if (!uniform_core_wall) {
+    return;
+  }
+  BoutReal extremes[2]{-std::numeric_limits<BoutReal>::infinity(),
+                       -std::numeric_limits<BoutReal>::infinity()};
+  BoutReal rate[2]{};
+  if (core_wall_owner) {
+    const auto* coord = mesh->getCoordinates();
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+        const BoutReal value = Vort(mesh->xstart - 1, y, z);
+        extremes[0] = std::max(extremes[0], -value);
+        extremes[1] = std::max(extremes[1], value);
+        const BoutReal area = bout::ion_energy::radialWallArea(*coord, mesh->xstart,
+                                                               mesh->xstart - 1, y, z);
+        rate[0] += area * wall_rate_inner[static_cast<size_t>(y)];
+        rate[1] += area;
+      }
+    }
+  }
+  MPI_Allreduce(MPI_IN_PLACE, extremes, 2, MPI_DOUBLE, MPI_MAX, BoutComm::get());
+  MPI_Allreduce(MPI_IN_PLACE, rate, 2, MPI_DOUBLE, MPI_SUM, BoutComm::get());
+  const BoutReal voltage = get<BoutReal>(output["Tnorm"]);
+  for (const auto& [name, value, units] :
+       {std::tuple{"ion_core_wall_potential_spread",
+                   (extremes[0] + extremes[1]) * voltage, "V"},
+        std::tuple{"ion_core_wall_projection_change", core_projection_change * voltage,
+                   "V"},
+        std::tuple{"ion_core_wall_rate",
+                   rate[0] / rate[1] * voltage * get<BoutReal>(output["Omega_ci"]),
+                   "V s^-1"}}) {
+    set_with_attrs(output[name], value,
+                   {{"time_dimension", "t"}, {"units", units}, {"conversion", 1.0}});
+  }
 }
 
 void EvolveVorticityIonEnergy::initialiseBoundaryState() {
@@ -2067,8 +2225,27 @@ void EvolveVorticityIonEnergy::computeWallRates() {
     }
   };
   if (mesh->firstX()) {
-    compute(mesh->xstart, mesh->xstart - 1, radial_model.core_flux_surface_average,
-            wall_rate_inner);
+    if (!(uniform_core_wall && core_wall_owner
+          && radial_model.mode
+                 == bout::ion_energy::RadialBoundary::no_slip_core_zero_current)) {
+      compute(mesh->xstart, mesh->xstart - 1, radial_model.core_flux_surface_average,
+              wall_rate_inner);
+    }
+    if (uniform_core_wall && core_wall_owner
+        && radial_model.mode == bout::ion_energy::RadialBoundary::no_slip_core_average) {
+      BoutReal weighted[2]{};
+      for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+        for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+          const BoutReal area = bout::ion_energy::radialWallArea(*coord, mesh->xstart,
+                                                                 mesh->xstart - 1, y, z);
+          weighted[0] += area * wall_rate_inner[static_cast<size_t>(y)];
+          weighted[1] += area;
+        }
+      }
+      MPI_Allreduce(MPI_IN_PLACE, weighted, 2, MPI_DOUBLE, MPI_SUM, mesh->getYcomm(0));
+      std::fill(wall_rate_inner.begin() + mesh->ystart,
+                wall_rate_inner.begin() + mesh->yend + 1, weighted[0] / weighted[1]);
+    }
   }
   if (mesh->lastX()) {
     compute(mesh->xend, mesh->xend + 1, false, wall_rate_outer);
@@ -2095,6 +2272,7 @@ void EvolveVorticityIonEnergy::restartVars(Options& state) {
       if (version == 0) {
         initialiseBoundaryState();
       }
+      projectCoreBoundaryState();
     }
   }
   if (radial_model.walls) {
