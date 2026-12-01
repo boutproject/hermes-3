@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "bout/bout_enum_class.hxx"
+#include "bout/field3d.hxx"
 #include "bout/traits.hxx"
 
 inline BoutReal floor(BoutReal value, BoutReal min) { return std::max(value, min); }
@@ -47,6 +48,47 @@ inline T softFloor(const T& var, BoutReal f, const std::string& rgn = "RGN_ALL")
 
   return result;
 }
+
+/// Counts, per cell, the RHS evaluations in which a field is at or below a
+/// threshold. Used to count negativity or floor breach events.
+class AtOrBelowCounter {
+public:
+  explicit AtOrBelowCounter(BoutReal threshold = 0.0) : threshold(threshold) {}
+
+  /// Add 1 in each interior cell where var <= threshold.
+  /// Call once per RHS evaluation.
+  /// @param[in] var
+  template <typename T>
+  void count(const T& var) {
+    if (!hits.isAllocated()) {
+      hits = 0.0;
+    }
+    BOUT_FOR(i, var.getRegion("RGN_NOBNDRY")) {
+      if (var[i] <= threshold) {
+        hits[i] += 1.0;
+      }
+    }
+    calls += 1.0;
+  }
+
+  /// Divides the count of events since the last reset by the number of RHS
+  /// calls since then, then resets both. Call once per output.
+  Field3D fractionOfCallsAndReset() {
+    if (!hits.isAllocated()) {
+      hits = 0.0;
+    }
+
+    Field3D fraction = hits / (calls > 0.0 ? calls : 1.0);
+    hits = 0.0;
+    calls = 0.0;
+    return fraction;
+  }
+
+private:
+  BoutReal threshold;
+  Field3D hits;        ///< Events per cell since the last reset
+  BoutReal calls{0.0}; ///< RHS evaluations since the last reset
+};
 
 template <typename T, typename = bout::utils::EnableIfField<T>>
 inline T clamp(const T& var, BoutReal lo, BoutReal hi,

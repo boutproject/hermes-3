@@ -3,6 +3,7 @@
 #define EVOLVE_DENSITY_H
 
 #include "component.hxx"
+#include "hermes_utils.hxx"
 
 /// Evolve species density in time
 ///
@@ -60,6 +61,8 @@ private:
   BoutReal AA;     ///< Atomic mass e.g. proton = 1
 
   Field3D N; ///< Species density (normalised, evolving)
+  // Count RHS evaluations where N <= 0 and N <= density_floor since last output
+  AtOrBelowCounter N_nonpositive, N_below_floor;
 
   bool bndry_flux;                 ///< Allow flows through boundaries?
   bool poloidal_flows;             ///< Include ExB flow in Y direction?

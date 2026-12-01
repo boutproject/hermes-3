@@ -55,6 +55,7 @@ EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* so
                            .withDefault<bool>(false);
 
   pressure_floor = density_floor * temperature_floor;
+  P_below_floor = AtOrBelowCounter(pressure_floor);
 
   low_p_diffuse_perp = options["low_p_diffuse_perp"]
                            .doc("Perpendicular diffusion at low pressure")
@@ -246,6 +247,11 @@ void EvolvePressure::transform_impl(GuardedOptions& state) {
   // Not using density boundary condition
   N = getNoBoundary<Field3D>(species["density"]);
 
+  if (diagnose) {
+    // Count the evaluations in which the floors act on each cell
+    P_nonpositive.count(P);
+    P_below_floor.count(P);
+  }
   Field3DParallel Pfloor = floor(P, 0.0);
   T = Pfloor / softFloor(N, density_floor);
   Pfloor = N * T; // Ensure consistency
@@ -458,6 +464,27 @@ void EvolvePressure::outputVars(Options& state) {
                                                 {"source", "evolve_pressure"}});
 
   if (diagnose) {
+    // Fraction of RHS evaluations since the last output; counts restart from 0
+    set_with_attrs(
+        state[std::string("P") + name + std::string("_frac_nonpositive")],
+        P_nonpositive.fractionOfCallsAndReset(),
+        {{"time_dimension", "t"},
+         {"units", ""},
+         {"conversion", 1.0},
+         {"long_name", name + " fraction of RHS evaluations with pressure <= 0"},
+         {"species", name},
+         {"source", "evolve_pressure"}});
+    set_with_attrs(
+        state[std::string("P") + name + std::string("_frac_below_floor")],
+        P_below_floor.fractionOfCallsAndReset(),
+        {{"time_dimension", "t"},
+         {"units", ""},
+         {"conversion", 1.0},
+         {"long_name",
+          name + " fraction of RHS evaluations with pressure <= pressure_floor"},
+         {"species", name},
+         {"source", "evolve_pressure"}});
+
     set_with_attrs(state[std::string("T") + name], T,
                    {{"time_dimension", "t"},
                     {"units", "eV"},
