@@ -191,7 +191,7 @@ def main(argv=None):
                 if dat_file:
                     dat_file.parent.mkdir(parents=True, exist_ok=True)
                     dat_file.write_bytes(data)
-            json_text = convert(data.decode("latin-1"), stem, url)
+            json_text = convert(data.decode("ascii"), stem, url)
         # http.client.HTTPException: e.g. IncompleteRead if a download is interrupted
         except (OSError, ValueError, IndexError, http.client.HTTPException) as error:
             print(f"{url}: {error}", file=sys.stderr)
