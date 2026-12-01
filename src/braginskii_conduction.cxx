@@ -95,8 +95,8 @@ BraginskiiConduction::BraginskiiConduction(const std::string& name, Options& all
     all_timescale_limit_closed_only[name] =
         options["timescale_limit_closed_only"]
             .doc("Apply the conduction timescale limiter only on closed field lines?"
-                 " True by default.")
-            .withDefault<bool>(true);
+                 " Default true in FV, false with FCI.")
+            .withDefault<bool>(!mesh->isFci());
     all_conduction_collisions_mode[name] =
         options["conduction_collisions_mode"]
             .doc("Can be multispecies: all collisions, or "

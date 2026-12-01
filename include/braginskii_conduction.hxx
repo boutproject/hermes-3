@@ -37,7 +37,7 @@ struct BraginskiiConduction : public NamedComponent<BraginskiiConduction> {
   ///                                  Off by default; 1e-8 (10 ns) was found to work
   ///                                  well for electrons in testing.
   ///   - timescale_limit_closed_only  Apply kappa_timescale_limit only on closed
-  ///                                  field lines? Default true.
+  ///                                  field lines? Default true in FV, false with FCI.
   ///   - conduction_collisions_mode   Can be multispecies: all collisions, or braginskii:
   ///                                  self collisions and ie
   ///

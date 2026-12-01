@@ -335,9 +335,9 @@ be relaxed by conduction on an extremely fast timescale, causing
 numerical problems. The timescale
 `kappa_timescale_limit` can be set to a time :math:`\tau` in seconds
 (off by default; 10 ns was found to work well for electrons in testing).
-By default this limiter acts on closed field lines only.
-It can be enabled on open field lines by setting
-`timescale_limit_closed_only = false`.
+By default this limiter acts on closed field lines only in finite volume
+and all field lines when using FCI. Set `timescale_limit_closed_only` to
+change this.
 
 With `diagnose = true`, the conductivity before the limiters is saved as
 `kappa_par_<species>_unlimited`, and the largest conductivity each
