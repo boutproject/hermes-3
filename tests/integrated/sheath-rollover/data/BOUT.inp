@@ -1,0 +1,70 @@
+# Real-mesh biased sheath and full fluid RHS conservation.
+NXPE = 1
+MXG = 2
+MYG = 2
+[mesh]
+nx = 12
+ny = 16
+nz = 4
+ixseps1 = -1
+ixseps2 = -1
+J = 1
+g11 = 1
+g22 = 1
+g33 = 1
+dx = 0.2
+dy = 0.2
+dz = 0.2
+[mesh:paralleltransform]
+type = identity
+[hermes]
+restarting = false
+[units]
+eV = 1
+inv_meters_cubed = 1
+seconds = 1
+meters = 1
+[test]
+bias = 0.15
+width = 1
+slope = 0.03
+[initial]
+density = 1+0.1*cos(2*pi*x)
+pressure = initial:density
+phi = 0
+xeff = test:slope*(-test:bias*cos(2*pi*x)) + (1-test:slope)*test:width*log(1+exp(-test:bias*cos(2*pi*x)/test:width))
+ve = (2*H(y-pi)-1)*sqrt(1/(2*pi*e:AA))*exp(-initial:xeff)
+vi = (2*H(y-pi)-1)*sqrt((5/3+1)/i:AA)
+[e]
+charge = -1
+AA = 1/1836
+thermal_conduction = false
+numerical_viscous_heating = true
+fix_momentum_boundary_flux = true
+bndry_flux = false
+poloidal_flows = false
+[i]
+charge = 1
+AA = 1
+thermal_conduction = false
+numerical_viscous_heating = true
+fix_momentum_boundary_flux = true
+bndry_flux = false
+poloidal_flows = false
+[sheath_boundary]
+wall_potential = test:bias*cos(2*pi*x)
+potential_rollover_width = test:width
+potential_rollover_slope = test:slope
+diagnose = true
+[Ne]
+bndry_all = neumann
+[Ni]
+bndry_all = neumann
+[Pe]
+bndry_all = neumann
+[Pi]
+bndry_all = neumann
+[Ve]
+bndry_all = neumann
+[Vi]
+bndry_all = neumann

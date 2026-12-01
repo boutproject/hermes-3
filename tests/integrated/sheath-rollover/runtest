@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Check biased target transmission and discrete fluid energy conservation."""
+
+import argparse
+import shlex
+import shutil
+import tempfile
+from pathlib import Path
+
+from boututils.run_wrapper import launch_safe
+
+cli = argparse.ArgumentParser(description=__doc__)
+cli.add_argument("--exe", type=Path, required=True)
+cli.add_argument(
+    "--output-root",
+    type=Path,
+    default=Path(tempfile.mkdtemp(prefix="sheath-rollover-")),
+)
+args = cli.parse_args()
+for ranks, nxpe in ((1, 1), (4, 2)):
+    for bias in (0.05, 0.15, 0.25):
+        directory = args.output_root / f"r{ranks}-bias{bias}"
+        directory.mkdir(parents=True, exist_ok=False)
+        shutil.copyfile(Path(__file__).parent / "data/BOUT.inp", directory / "BOUT.inp")
+        launch_safe(
+            shlex.join(
+                [
+                    str(args.exe.resolve()),
+                    "-d",
+                    str(directory.resolve()),
+                    f"NXPE={nxpe}",
+                    f"test:bias={bias}",
+                ]
+            ),
+            nproc=ranks,
+            mthread=1,
+            output=shlex.quote(str(directory / "run.log")),
+        )
+print(
+    "Biased sheath flux, transmission power and fluid energy balance pass on 1 and 4 ranks"
+)

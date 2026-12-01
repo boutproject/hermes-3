@@ -415,3 +415,228 @@ TEST_F(SheathBoundaryTest, NegativeBohmSmoothingThrows) {
 
   EXPECT_THROW(SheathBoundary("test", options, nullptr), BoutException);
 }
+
+TEST(SheathDropTest, ValuesSlopesAndMonotonicity) {
+  for (BoutReal width : {0.5, 1.0, 2.0}) {
+    for (BoutReal slope : {0.0, 0.03}) {
+      const auto drop = [&](BoutReal x) {
+        return bout::sheath::effectiveDrop(x, width, slope);
+      };
+      EXPECT_NEAR(drop(0), (1 - slope) * width * std::log(2.0), 1e-14);
+      EXPECT_NEAR(drop(10 * width), 10 * width, 5e-5 * width);
+      EXPECT_NEAR(drop(-10 * width), -10 * width * slope, 5e-5 * width);
+      const BoutReal h = 1e-5 * width;
+      for (BoutReal x : {-10 * width, 0.0, 10 * width}) {
+        const BoutReal derivative = (drop(x + h) - drop(x - h)) / (2 * h);
+        EXPECT_NEAR(derivative, slope + (1 - slope) / (1 + std::exp(-x / width)), 1e-9);
+      }
+      EXPECT_NEAR((drop(h) - drop(0)) / h, (drop(0) - drop(-h)) / h, 3e-6);
+      for (int k = -100; k < 100; ++k) {
+        EXPECT_LE(drop(k * width / 10), drop((k + 1) * width / 10));
+      }
+      EXPECT_TRUE(std::isfinite(drop(1e300)));
+      EXPECT_TRUE(std::isfinite(drop(-1e300)));
+    }
+  }
+  EXPECT_DOUBLE_EQ(bout::sheath::effectiveDrop(-1.0, 0.0, 0.03), 0.0);
+}
+
+TEST_F(SheathBoundaryTest, InvalidRolloverOptions) {
+  for (const auto& pair :
+       {std::pair{"potential_rollover_width", -1.0},
+        std::pair{"potential_rollover_width", static_cast<BoutReal>(INFINITY)},
+        std::pair{"potential_rollover_slope", -0.1},
+        std::pair{"potential_rollover_slope", 1.0},
+        std::pair{"potential_rollover_slope", static_cast<BoutReal>(NAN)}}) {
+    Options options;
+    options["units"]["eV"] = 1.0;
+    options["test"][pair.first] = pair.second;
+    EXPECT_THROW(SheathBoundary("test", options, nullptr), BoutException);
+  }
+  Options options;
+  options["units"]["eV"] = 1.0;
+  options["test"]["floor_potential"] = false;
+  options["test"]["potential_rollover_width"] = 1.0;
+  EXPECT_THROW(SheathBoundary("test", options, nullptr), BoutException);
+}
+
+using SheathRolloverTest = FakeMeshFixture_tmpl<10, 5, 7>;
+
+TEST_F(SheathRolloverTest, RolloverTargetFluxAndPower) {
+  const BoutReal mass = SI::Me / SI::Mp;
+  BoutReal previous_current = 0;
+  for (BoutReal bias : {0.05, 0.15, 0.25}) {
+    Options options;
+    options["units"]["eV"] = 1.0;
+    options["test"]["wall_potential"] = std::to_string(bias) + "*cos(2*pi*x)";
+    options["test"]["potential_rollover_width"] = 1.0;
+    options["test"]["potential_rollover_slope"] = 0.03;
+    options["test"]["diagnose"] = true;
+    options["test"]["secondary_electron_coef"] = 0.1;
+    SheathBoundary component("test", options, nullptr);
+    component.declareAllSpecies({"e", "h+"});
+    Options state{
+        {"fields", {{"phi", 0.0}}},
+        {"species",
+         {{"e",
+           {{"density", 1.0}, {"temperature", 1.0}, {"AA", mass}, {"velocity", 0.0}}},
+          {"h+",
+           {{"density", 1.0},
+            {"temperature", 1.0},
+            {"AA", 1.0},
+            {"charge", 1.0},
+            {"velocity", 0.0}}}}}};
+    component.transform(state);
+    Options output{{"rho_s0", 1.0}, {"Nnorm", 1.0}, {"Tnorm", 1.0}, {"Omega_ci", 1.0}};
+    component.outputVars(output);
+    const Field3D x = output["test_target_x"].as<Field3D>();
+    const Field3D eff = output["test_target_x_eff"].as<Field3D>();
+    const Field3D area = output["test_target_area"].as<Field3D>();
+    const Field3D velocity = state["species"]["e"]["velocity"].as<Field3D>();
+    BoutReal expected_power = 0.0, expected_current = 0.0;
+    for (bool lower : {true, false}) {
+      for (RangeIterator r = lower ? mesh->iterateBndryLowerY()
+                                   : mesh->iterateBndryUpperY();
+           !r.isDone(); r++) {
+        for (int z = 0; z < mesh->LocalNz; ++z) {
+          const auto i = indexAt(x, r.ind, lower ? mesh->ystart : mesh->yend, z);
+          const auto g = lower ? i.ym() : i.yp();
+          const BoutReal flux = 0.9 * std::sqrt(1 / (TWOPI * mass)) * std::exp(-eff[i]);
+          EXPECT_NEAR(0.5 * (velocity[i] + velocity[g]), lower ? -flux : flux, 1e-12);
+          EXPECT_NEAR(eff[i], bout::sheath::effectiveDrop(x[i], 1.0, 0.03), 1e-14);
+          expected_current += flux * area[i];
+          expected_power += (2 / 0.9 + eff[i]) * flux * area[i];
+        }
+      }
+    }
+    EXPECT_NEAR(output["test_target_electron_current"].as<BoutReal>() / SI::qe,
+                expected_current, 1e-10);
+    EXPECT_NEAR(output["test_target_electron_power"].as<BoutReal>() / SI::qe,
+                expected_power, 1e-10);
+    EXPECT_GT(output["test_target_saturation_fraction"].as<BoutReal>(), 0.0);
+    // On the negative-drop portion, increasing positive bias increases flux.
+    const auto i = indexAt(x, mesh->xstart, mesh->ystart, mesh->zstart);
+    const BoutReal current = std::exp(-eff[i]);
+    EXPECT_GT(current, previous_current);
+    previous_current = current;
+  }
+}
+
+TEST_F(SheathBoundaryTest, WidthZeroRetainsLegacyOutput) {
+  Options initial{{"fields", {{"phi", -0.2}}},
+                  {"species",
+                   {{"e", {{"density", 1.0}, {"temperature", 1.0}, {"velocity", 0.0}}},
+                    {"h+",
+                     {{"density", 1.0},
+                      {"temperature", 1.0},
+                      {"AA", 1.0},
+                      {"charge", 1.0},
+                      {"velocity", 0.0}}}}}};
+  std::vector<Options> states;
+  for (bool explicit_zero : {false, true}) {
+    Options options;
+    options["units"]["eV"] = 1.0;
+    if (explicit_zero) {
+      options["test"]["potential_rollover_width"] = 0.0;
+      options["test"]["potential_rollover_slope"] = 0.03;
+    }
+    auto state = initial.copy();
+    SheathBoundary component("test", options, nullptr);
+    component.declareAllSpecies({"e", "h+"});
+    component.transform(state);
+    Options output{{"rho_s0", 1.0}, {"Nnorm", 1.0}, {"Tnorm", 1.0}, {"Omega_ci", 1.0}};
+    component.outputVars(output);
+    EXPECT_TRUE(output.isSet("test_target_electron_current"));
+    EXPECT_FALSE(output.isSet("test_target_x"));
+    states.push_back(std::move(state));
+  }
+  for (const auto* species : {"e", "h+"}) {
+    for (const auto* field :
+         {"density", "temperature", "pressure", "velocity", "energy_source"}) {
+      const Field3D a = states[0]["species"][species][field].as<Field3D>();
+      const Field3D b = states[1]["species"][species][field].as<Field3D>();
+      for (const auto& i : a.getRegion("RGN_ALL")) {
+        EXPECT_DOUBLE_EQ(a[i], b[i]);
+      }
+    }
+  }
+}
+
+TEST_F(SheathBoundaryTest, FloatingRolloverBalancesCurrent) {
+  Options options;
+  options["units"]["eV"] = 1.0;
+  options["test"]["potential_rollover_width"] = 2.0;
+  options["test"]["potential_rollover_slope"] = 0.03;
+  options["test"]["always_set_phi"] = true;
+  SheathBoundary component("test", options, nullptr);
+  component.declareAllSpecies({"e", "h+"});
+  Options state{{"species",
+                 {{"e", {{"density", 1.0}, {"temperature", 1.0}, {"velocity", 0.0}}},
+                  {"h+",
+                   {{"density", 1.0},
+                    {"temperature", 1.0},
+                    {"AA", 1.0},
+                    {"charge", 1.0},
+                    {"velocity", 0.0}}}}}};
+  component.transform(state);
+  const Field3D ve = state["species"]["e"]["velocity"].as<Field3D>();
+  const Field3D vi = state["species"]["h+"]["velocity"].as<Field3D>();
+  for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
+    for (int z = 0; z < mesh->LocalNz; ++z) {
+      EXPECT_NEAR(ve(r.ind, mesh->yend + 1, z), vi(r.ind, mesh->yend + 1, z), 1e-12);
+    }
+  }
+}
+
+TEST_F(SheathBoundaryTest, RolloverIonEmissionAndClippedPowerDiagnostics) {
+  Options options;
+  options["units"]["eV"] = 1.0;
+  options["test"]["potential_rollover_width"] = 1.0;
+  options["test"]["potential_rollover_slope"] = 0.03;
+  options["test"]["wall_potential"] = 3.0;
+  options["test"]["ion_ee_gamma_max"] = 0.5;
+  options["test"]["ion_ee_E_th"] = 0.1;
+  options["test"]["ion_ee_E_max"] = 10.0;
+  SheathBoundary component("test", options, nullptr);
+  component.declareAllSpecies({"e", "h+"});
+  const BoutReal mass = SI::Me / SI::Mp;
+  Options state{
+      {"fields", {{"phi", 0.0}}},
+      {"species",
+       {{"e", {{"density", 1.0}, {"temperature", 1.0}, {"AA", mass}, {"velocity", 0.0}}},
+        {"h+",
+         {{"density", 1.0},
+          {"temperature", 1.0},
+          {"AA", 1.0},
+          {"charge", 1.0},
+          {"velocity", 0.0}}}}}};
+  component.transform(state);
+  Options output{{"rho_s0", 1.0}, {"Nnorm", 1.0}, {"Tnorm", 1.0}, {"Omega_ci", 1.0}};
+  component.outputVars(output);
+  const BoutReal eff = bout::sheath::effectiveDrop(-3.0, 1.0, 0.03);
+  const BoutReal incident = sqrt(1 / (TWOPI * mass)) * exp(-eff);
+  const BoutReal ion_speed = sqrt(5.0 / 3 + 1);
+  const BoutReal yield =
+      component.ionSecondaryElectronEmissionGamma(0.5 * (1 + SQ(ion_speed)) + eff);
+  const BoutReal outgoing = incident - yield * ion_speed;
+  const Field3D ve = state["species"]["e"]["velocity"].as<Field3D>();
+  BoutReal area = 0.0;
+  for (bool lower : {true, false}) {
+    for (RangeIterator r = lower ? mesh->iterateBndryLowerY()
+                                 : mesh->iterateBndryUpperY();
+         !r.isDone(); r++) {
+      for (int z = 0; z < mesh->LocalNz; ++z) {
+        const auto i = indexAt(ve, r.ind, lower ? mesh->ystart : mesh->yend, z);
+        const auto g = lower ? i.ym() : i.yp();
+        EXPECT_NEAR(0.5 * (ve[i] + ve[g]), lower ? -outgoing : outgoing, 1e-12);
+        area += 1.0;
+      }
+    }
+  }
+  EXPECT_NEAR(output["test_target_electron_current"].as<BoutReal>() / SI::qe,
+              outgoing * area, 1e-10);
+  // gamma lies below the advective baseline here, so the correction is clipped.
+  const BoutReal actual_power = (2.5 + 0.5 * mass * SQ(outgoing)) * outgoing * area;
+  EXPECT_NEAR(output["test_target_electron_power"].as<BoutReal>() / SI::qe, actual_power,
+              1e-10);
+}

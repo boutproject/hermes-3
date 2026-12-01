@@ -5,6 +5,7 @@
 
 #include <bout/assert.hxx>
 #include <bout/bout_types.hxx>
+#include <bout/boutcomm.hxx>
 #include <bout/boutexception.hxx>
 #include <bout/constants.hxx>
 #include <bout/coordinates.hxx>
@@ -57,7 +58,40 @@ BoutReal bohmSpeed(BoutReal C_i, BoutReal u, BoutReal smoothing) {
   return 0.5 * (C_i + u + std::sqrt(SQ(C_i - u) + SQ(w)));
 }
 
+/// Invert the monotone rollover for the floating-current calculation.
+BoutReal inverseDrop(BoutReal value, BoutReal width, BoutReal slope) {
+  if (slope == 0.0) {
+    // Negative effective drops are unattainable with zero residual slope.
+    value = std::max(value, 1e-14 * width);
+    return value + width * std::log(-std::expm1(-value / width));
+  }
+  BoutReal low = std::min(value / slope, 0.0) - width;
+  BoutReal high = std::max(value, 0.0) + width;
+  while (bout::sheath::effectiveDrop(low, width, slope) > value) {
+    low = 2 * low - width;
+  }
+  for (int n = 0; n < 80; ++n) {
+    const BoutReal middle = 0.5 * (low + high);
+    if (bout::sheath::effectiveDrop(middle, width, slope) < value) {
+      low = middle;
+    } else {
+      high = middle;
+    }
+  }
+  return 0.5 * (low + high);
+}
+
 } // namespace
+
+BoutReal bout::sheath::effectiveDrop(BoutReal x, BoutReal width, BoutReal slope) {
+  if (width == 0.0) {
+    return std::max(x, 0.0);
+  }
+  // This form avoids overflowing width * (x / width).
+  return slope * x
+         + (1 - slope)
+               * (std::max(x, 0.0) + width * std::log1p(std::exp(-std::abs(x) / width)));
+}
 
 BoutReal SheathBoundary::lowerSheathVelocity(BoutReal C_i, BoutReal V) const {
   if (bohm_smoothing > 0.0) {
@@ -102,6 +136,7 @@ SheathBoundary::SheathBoundary(std::string name, Options& alloptions, Solver*)
                                writeBoundaryFinalIfSet("species:{ions}:{ion_optional}"),
                            }) {
 
+  component_name = name;
   Options& options = alloptions[name];
   const Options& units = alloptions["units"];
   const BoutReal Tnorm = units["eV"];
@@ -175,6 +210,27 @@ SheathBoundary::SheathBoundary(std::string name, Options& alloptions, Solver*)
                         .doc("Apply a floor to wall potential when calculating Ve?")
                         .withDefault<bool>(true);
 
+  potential_rollover_width = options["potential_rollover_width"]
+                                 .doc("Smooth saturation rollover width in units of "
+                                      "sheath Te; zero uses hard floor")
+                                 .withDefault(0.0);
+  potential_rollover_slope = options["potential_rollover_slope"]
+                                 .doc("Residual slope below saturation, in [0,1)")
+                                 .withDefault(0.0);
+  if (!std::isfinite(potential_rollover_width) || potential_rollover_width < 0.0) {
+    throw BoutException("potential_rollover_width must be finite and nonnegative");
+  }
+  if (!std::isfinite(potential_rollover_slope) || potential_rollover_slope < 0.0
+      || potential_rollover_slope >= 1.0) {
+    throw BoutException("potential_rollover_slope must be finite and in [0,1)");
+  }
+  if (!floor_potential && potential_rollover_width > 0.0) {
+    throw BoutException("potential_rollover_width > 0 requires floor_potential=true");
+  }
+  diagnose = options["diagnose"]
+                 .doc("Save target sheath drop and area fields")
+                 .withDefault(false);
+
   substitutePermissions("e_whole_domain", {"AA", "adiabatic"});
   substitutePermissions("e_boundary", {"density", "temperature"});
   substitutePermissions("e_optional", {"velocity", "momentum"});
@@ -216,6 +272,18 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
                     : zeroFrom(Ne);
 
   Coordinates* coord = mesh->getCoordinates();
+  target_x = zeroFrom(Ne);
+  target_x_eff = zeroFrom(Ne);
+  target_area = zeroFrom(Ne);
+  target_electron_current = zeroFrom(Ne);
+  target_ion_current = zeroFrom(Ne);
+  target_electron_power = zeroFrom(Ne);
+  Field3D target_heat_correction = zeroFrom(Ne);
+  const auto smooth_drop = [&](BoutReal raw, BoutReal wall, BoutReal te) {
+    return bout::sheath::effectiveDrop((raw - wall) / floor(te, 1e-5),
+                                       potential_rollover_width,
+                                       potential_rollover_slope);
+  };
 
   //////////////////////////////////////////////////////////////////
   // Electrostatic potential
@@ -448,7 +516,11 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
               delta_phi = delta_phi_guess;
             }
 
-            phi[i] = delta_phi;
+            phi[i] = potential_rollover_width > 0.0
+                         ? floor(Te[i], 1e-5)
+                               * inverseDrop(delta_phi / Te[i], potential_rollover_width,
+                                             potential_rollover_slope)
+                         : delta_phi;
           }
 
           const BoutReal phi_wall = wall_potential[i];
@@ -541,7 +613,11 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
               delta_phi = delta_phi_guess;
             }
 
-            phi[i] = delta_phi;
+            phi[i] = potential_rollover_width > 0.0
+                         ? floor(Te[i], 1e-5)
+                               * inverseDrop(delta_phi / Te[i], potential_rollover_width,
+                                             potential_rollover_slope)
+                         : delta_phi;
           }
 
           const BoutReal phi_wall = wall_potential[i];
@@ -589,15 +665,28 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
                                     phi_wall) // Electron saturation at phi = phi_wall
                             : 0.5 * (phi[im] + phi[i]);
 
-        // Electron sheath heat transmission
-        const BoutReal gamma_e = floor(
-            (2 / (1. - Ge)) + ((phisheath - phi_wall) / floor(tesheath, 1e-5)), 0.0);
+        const BoutReal raw_drop =
+            (0.5 * (phi[im] + phi[i]) - phi_wall) / floor(tesheath, 1e-5);
+        const BoutReal effective_drop =
+            potential_rollover_width > 0.0
+                ? smooth_drop(0.5 * (phi[im] + phi[i]), phi_wall, tesheath)
+                : (phisheath - phi_wall) / floor(tesheath, 1e-5);
+        target_x[i] = raw_drop;
+        target_x_eff[i] = effective_drop;
+        target_area[i] = (coord->J()[i] + coord->J()[im])
+                         / (sqrt(coord->g_22()[i]) + sqrt(coord->g_22()[im]))
+                         * coord->dx()[i] * coord->dz()[i];
+
+        // Keep the legacy arithmetic when the rollover is disabled.
+        const BoutReal gamma_e = floor((2 / (1. - Ge)) + effective_drop, 0.0);
 
         // Electron velocity into sheath (< 0)
-        const BoutReal vesheath = (tesheath < 1e-10)
-                                      ? 0.0
-                                      : -sqrt(tesheath / (TWOPI * Me)) * (1. - Ge)
-                                            * exp(-(phisheath - phi_wall) / tesheath);
+        const BoutReal vesheath =
+            (tesheath < 1e-10) ? 0.0
+                               : -sqrt(tesheath / (TWOPI * Me)) * (1. - Ge)
+                                     * (potential_rollover_width > 0.0
+                                            ? exp(-effective_drop)
+                                            : exp(-(phisheath - phi_wall) / tesheath));
 
         Ve[im] = 2 * vesheath - Ve[i];
         NVe[im] = 2. * Me * nesheath * vesheath - NVe[i];
@@ -609,6 +698,7 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
                       - 0.5 * Me * SQ(vesheath))
                      * nesheath * vesheath;
         q = std::min(q, 0.0);
+        target_heat_correction[i] = -q;
 
         // Multiply by cell area to get power
         const BoutReal flux = q * (coord->J()[i] + coord->J()[im])
@@ -657,15 +747,28 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
                                     phi_wall) // Electron saturation at phi = phi_wall
                             : 0.5 * (phi[ip] + phi[i]);
 
-        // Electron sheath heat transmission
-        const BoutReal gamma_e = floor(
-            (2 / (1. - Ge)) + ((phisheath - phi_wall) / floor(tesheath, 1e-5)), 0.0);
+        const BoutReal raw_drop =
+            (0.5 * (phi[ip] + phi[i]) - phi_wall) / floor(tesheath, 1e-5);
+        const BoutReal effective_drop =
+            potential_rollover_width > 0.0
+                ? smooth_drop(0.5 * (phi[ip] + phi[i]), phi_wall, tesheath)
+                : (phisheath - phi_wall) / floor(tesheath, 1e-5);
+        target_x[i] = raw_drop;
+        target_x_eff[i] = effective_drop;
+        target_area[i] = (coord->J()[i] + coord->J()[ip])
+                         / (sqrt(coord->g_22()[i]) + sqrt(coord->g_22()[ip]))
+                         * coord->dx()[i] * coord->dz()[i];
+
+        // Keep the legacy arithmetic when the rollover is disabled.
+        const BoutReal gamma_e = floor((2 / (1. - Ge)) + effective_drop, 0.0);
 
         // Electron velocity into sheath (> 0)
-        const BoutReal vesheath = (tesheath < 1e-10)
-                                      ? 0.0
-                                      : sqrt(tesheath / (TWOPI * Me)) * (1. - Ge)
-                                            * exp(-(phisheath - phi_wall) / tesheath);
+        const BoutReal vesheath =
+            (tesheath < 1e-10) ? 0.0
+                               : sqrt(tesheath / (TWOPI * Me)) * (1. - Ge)
+                                     * (potential_rollover_width > 0.0
+                                            ? exp(-effective_drop)
+                                            : exp(-(phisheath - phi_wall) / tesheath));
 
         Ve[ip] = 2 * vesheath - Ve[i];
         NVe[ip] = 2. * Me * nesheath * vesheath - NVe[i];
@@ -677,6 +780,7 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
                       - 0.5 * Me * SQ(vesheath))
                      * nesheath * vesheath;
         q = std::max(q, 0.0);
+        target_heat_correction[i] = q;
         // Multiply by cell area to get power
         BoutReal flux = q * (coord->J()[i] + coord->J()[ip])
                         / (sqrt(coord->g_22()[i]) + sqrt(coord->g_22()[ip]));
@@ -804,6 +908,7 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
 
           // Negative -> into sheath; allow supersonic flow
           const BoutReal visheath = lowerSheathVelocity(sqrt(C_i_sq), Vi[i]);
+          target_ion_current[i] += Zi * nisheath * sqrt(C_i_sq) * target_area[i];
 
           // Set boundary conditions on flows
           Vi[im] = 2. * visheath - Vi[i];
@@ -837,8 +942,13 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
                                            : 0.5 * (phi[im] + phi[i]);
 
             // Ion energy at the wall
-            const BoutReal Ei =
-                (0.5 * (tisheath + (Mi * SQ(visheath)))) + (Zi * (phisheath - phi_wall));
+            const BoutReal Ei = (0.5 * (tisheath + (Mi * SQ(visheath))))
+                                + (Zi
+                                   * (potential_rollover_width > 0.0
+                                          ? tesheath
+                                                * smooth_drop(0.5 * (phi[im] + phi[i]),
+                                                              phi_wall, tesheath)
+                                          : phisheath - phi_wall));
 
             const BoutReal ion_ee_gamma = ionSecondaryElectronEmissionGamma(Ei);
 
@@ -904,6 +1014,7 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
 
           // Positive -> into sheath; allow supersonic flow
           const BoutReal visheath = upperSheathVelocity(sqrt(C_i_sq), Vi[i]);
+          target_ion_current[i] += Zi * nisheath * sqrt(C_i_sq) * target_area[i];
 
           // Set boundary conditions on flows
           Vi[ip] = 2. * visheath - Vi[i];
@@ -938,8 +1049,13 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
                                            : 0.5 * (phi[ip] + phi[i]);
 
             // Ion energy at the wall
-            const BoutReal Ei =
-                (0.5 * (tisheath + Mi * SQ(visheath))) + (Zi * (phisheath - phi_wall));
+            const BoutReal Ei = (0.5 * (tisheath + Mi * SQ(visheath)))
+                                + (Zi
+                                   * (potential_rollover_width > 0.0
+                                          ? tesheath
+                                                * smooth_drop(0.5 * (phi[ip] + phi[i]),
+                                                              phi_wall, tesheath)
+                                          : phisheath - phi_wall));
 
             const BoutReal ion_ee_gamma = ionSecondaryElectronEmissionGamma(Ei);
 
@@ -980,6 +1096,43 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
     set(species["energy_source"], fromFieldAligned(energy_source));
   }
 
+  // Use the final electron velocity, including ion-induced secondary emission.
+  // The heat correction retains the existing one-sided clipping. Consequently
+  // the total power can exceed gamma_e * Te * particle flux at strong bias.
+  for (bool lower : {true, false}) {
+    if (!(lower ? lower_y : upper_y)) {
+      continue;
+    }
+    for (RangeIterator r = lower ? mesh->iterateBndryLowerY()
+                                 : mesh->iterateBndryUpperY();
+         !r.isDone(); r++) {
+      for (int z = 0; z < mesh->LocalNz; ++z) {
+        const auto i = indexAt(Ne, r.ind, lower ? mesh->ystart : mesh->yend, z);
+        const auto g = lower ? i.ym() : i.yp();
+        const BoutReal density = 0.5 * (Ne[i] + Ne[g]);
+        const BoutReal temperature = 0.5 * (Te[i] + Te[g]);
+        const BoutReal velocity = 0.5 * (Ve[i] + Ve[g]);
+        const BoutReal outward_velocity = lower ? -velocity : velocity;
+        target_electron_current[i] = density * outward_velocity * target_area[i];
+        target_electron_power[i] =
+            ((1 + 1 / (electron_adiabatic - 1)) * temperature + 0.5 * Me * SQ(velocity))
+                * target_electron_current[i]
+            + target_heat_correction[i] * target_area[i];
+      }
+    }
+  }
+  // Keep scalar sums in field-aligned coordinates; thresholding interpolated
+  // diagnostic fields would change the saturation area at a shifted target.
+  target_sums.fill(0.0);
+  for (const auto& i : target_area.getRegion("RGN_NOBNDRY")) {
+    target_sums[0] += target_area[i];
+    if (target_x[i] < 0.0) {
+      target_sums[1] += target_area[i];
+    }
+    target_sums[2] += target_electron_current[i];
+    target_sums[3] += target_ion_current[i];
+    target_sums[4] += target_electron_power[i];
+  }
   // Add energy source (negative in cell next to sheath)
   // Note: already includes previously set sources
   set(electrons["energy_source"], fromFieldAligned(electron_energy_source));
@@ -996,5 +1149,49 @@ void SheathBoundary::transform_impl(GuardedOptions& state) {
     // Set the potential, including boundary conditions
     phi.clearParallelSlices();
     setBoundary(state["fields"]["phi"], fromFieldAligned(phi));
+  }
+}
+
+void SheathBoundary::outputVars(Options& state) {
+  if (!target_area.isAllocated()) {
+    return;
+  }
+  auto sums = target_sums;
+  MPI_Allreduce(MPI_IN_PLACE, sums.data(), 5, MPI_DOUBLE, MPI_SUM, BoutComm::get());
+  const BoutReal length = get<BoutReal>(state["rho_s0"]);
+  const BoutReal particles =
+      get<BoutReal>(state["Nnorm"]) * get<BoutReal>(state["Omega_ci"]) * pow(length, 3);
+  const BoutReal current = SI::qe * particles;
+  const std::string prefix = component_name == "sheath_boundary"
+                                 ? "sheath_target_"
+                                 : component_name + "_target_";
+  const auto scalar = [&](const char* suffix, BoutReal value, const char* units,
+                          const char* description) {
+    set_with_attrs(state[prefix + suffix], value,
+                   {{"time_dimension", "t"},
+                    {"units", units},
+                    {"conversion", 1.0},
+                    {"description", description}});
+  };
+  scalar("saturation_fraction", sums[0] > 0 ? sums[1] / sums[0] : 0.0, "1",
+         "Fraction of target area with negative raw sheath drop");
+  scalar("electron_current", sums[2] * current, "A",
+         "Outward net electron particle current magnitude, including ion-induced SEE");
+  scalar("ion_saturation_current", sums[3] * current, "A",
+         "Sum of charge-weighted ion sound-speed flux through targets");
+  scalar("electron_power", sums[4] * current * get<BoutReal>(state["Tnorm"]), "W",
+         "Electron enthalpy and kinetic power plus the clipped sheath heat correction");
+  if (diagnose) {
+    for (const auto& item :
+         {std::pair{"x", &target_x}, std::pair{"x_eff", &target_x_eff}}) {
+      set_with_attrs(state[prefix + item.first], fromFieldAligned(*item.second),
+                     {{"time_dimension", "t"}, {"units", "1"}, {"conversion", 1.0}});
+    }
+    set_with_attrs(
+        state[prefix + "area"], fromFieldAligned(target_area),
+        {{"time_dimension", "t"},
+         {"units", "m^2"},
+         {"conversion", length * length},
+         {"description", "Target face area in adjacent physical cells; zero elsewhere"}});
   }
 }

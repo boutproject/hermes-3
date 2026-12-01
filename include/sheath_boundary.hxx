@@ -7,7 +7,13 @@
 #include <bout/bout_types.hxx>
 #include <bout/field3d.hxx>
 
+#include <array>
 #include <string>
+
+namespace bout::sheath {
+/// Smooth normalised sheath drop; width zero gives the hard saturation floor.
+BoutReal effectiveDrop(BoutReal x, BoutReal width, BoutReal slope);
+} // namespace bout::sheath
 
 /// Boundary condition at the wall in Y
 ///
@@ -52,8 +58,15 @@ struct SheathBoundary : public NamedComponent<SheathBoundary> {
   BoutReal upperSheathVelocity(BoutReal C_i, BoutReal V) const;
 
   static constexpr auto type = "sheath_boundary";
+  void outputVars(Options& state) override;
 
 private:
+  std::array<BoutReal, 5> target_sums{};
+  std::string component_name;
+  BoutReal potential_rollover_width, potential_rollover_slope;
+  bool diagnose;
+  Field3D target_x, target_x_eff, target_area;
+  Field3D target_electron_current, target_ion_current, target_electron_power;
   BoutReal Ge;       // Secondary electron emission coefficient
   Field3D sin_alpha; // sin of angle between magnetic field and wall.
 
