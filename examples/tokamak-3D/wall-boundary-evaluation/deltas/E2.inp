@@ -1,0 +1,5 @@
+[evolve_vorticity_ion_energy]
+radial_boundary = no_slip_core_zero_current
+[polarisation_drift]
+chi_solver = fv
+polarisation_ac_boundary = neumann

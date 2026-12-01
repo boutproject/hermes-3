@@ -1,0 +1,10 @@
+[evolve_vorticity_ion_energy]
+diagnose = true
+phi_relaxation = none
+radial_boundary = no_slip
+[polarisation_drift]
+diagnose = true
+[sheath_boundary]
+diagnose = true
+potential_rollover_width = 0
+potential_rollover_slope = 0

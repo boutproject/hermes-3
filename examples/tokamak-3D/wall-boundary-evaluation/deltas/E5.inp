@@ -1,0 +1,10 @@
+[evolve_vorticity_ion_energy]
+phi_relaxation = adaptive
+radial_boundary = @combined_core
+[polarisation_drift]
+chi_solver = fv
+polarisation_ac_boundary = neumann
+[sheath_boundary]
+floor_potential = true
+potential_rollover_width = 1
+potential_rollover_slope = 0.03

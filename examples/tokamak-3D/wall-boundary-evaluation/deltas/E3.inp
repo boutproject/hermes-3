@@ -1,0 +1,2 @@
+[evolve_vorticity_ion_energy]
+radial_boundary = no_slip_core_average

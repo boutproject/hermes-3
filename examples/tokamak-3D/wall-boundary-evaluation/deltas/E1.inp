@@ -1,0 +1,2 @@
+[evolve_vorticity_ion_energy]
+phi_relaxation = adaptive
