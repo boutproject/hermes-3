@@ -318,6 +318,12 @@ if(HERMES_TESTS)
          ${CMAKE_CURRENT_BINARY_DIR}/grids SYMBOLIC)
   endif()
 
+  add_executable(hermes_sheath_rollover_test
+                 tests/integrated/sheath-rollover/sheath.cxx)
+  target_link_libraries(hermes_sheath_rollover_test PRIVATE bout++::bout++
+                                                            hermes-3-lib)
+  target_include_directories(hermes_sheath_rollover_test PRIVATE include)
+
   # Integrated tests:
   #
   # * TEST_EXECUTABLE: name of the test executable, default: `runtest`
@@ -411,6 +417,15 @@ if(HERMES_TESTS)
         DEPENDS setup-test)
     endif()
   endfunction()
+
+  find_program(HERMES_SHEATH_PYTHON NAMES python3 REQUIRED)
+  add_test(
+    NAME sheath-rollover
+    COMMAND
+      ${HERMES_SHEATH_PYTHON}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integrated/sheath-rollover/runtest
+      --exe $<TARGET_FILE:hermes_sheath_rollover_test>)
+  set_tests_properties(sheath-rollover PROPERTIES PROCESSORS 4 TIMEOUT 180)
 
   hermes_add_integrated_test(1D-density)
   hermes_add_integrated_test(1D-fluid)
