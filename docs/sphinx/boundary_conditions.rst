@@ -78,6 +78,10 @@ in the ``hermes`` component which can be accessed by using the ``hermes:`` prefi
    bndry_all = neumann()
 
 
+For the coupled vorticity and total ion energy model, see the radial wall
+treatments in :ref:`sec-radial_wall_boundary`. These include evolving no-slip
+walls and optional common core potential controls.
+
 Sheath
 ~~~~~~~~~~~~~~~
 Hermes-3 includes additional boundary conditions whose complexity requires their implementation

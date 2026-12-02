@@ -19,6 +19,7 @@ Hermes-3 documentation
    examples
    solver_numerics
    equations
+   ion_total_energy
    boundary_conditions
    reactions
    closure

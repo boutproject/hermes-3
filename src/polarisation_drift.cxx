@@ -4,6 +4,7 @@
 #include "../include/hermes_utils.hxx"
 #include "../include/lagged_max.hxx"
 #include "../include/permissions.hxx"
+#include "../include/radial_wall.hxx"
 
 #include <bout/bout_types.hxx>
 #include <bout/boutexception.hxx>
@@ -90,12 +91,45 @@ PolarisationDrift::PolarisationDrift(std::string name, Options& alloptions,
     poloidal_flows = ion["poloidal_flows"].withDefault<bool>(false);
     diagnose = options["diagnose"].withDefault(ion["diagnose"].withDefault<bool>(false));
     radial_model.walls = !mesh->periodicX;
+    using bout::ion_energy::RadialBoundary;
+    radial_model.mode = ion["radial_boundary"].withDefault(RadialBoundary::fixed);
+    const bool core_option =
+        radial_model.mode == RadialBoundary::no_slip_core_average
+        || radial_model.mode == RadialBoundary::no_slip_core_zero_current;
+    bool have_core = false;
+    if (core_option) {
+      int x_rank = 0;
+      MPI_Comm_rank(mesh->getXcomm(), &x_rank);
+      int root_candidate = mesh->firstX() ? x_rank : -1;
+      MPI_Allreduce(&root_candidate, &core_x_root, 1, MPI_INT, MPI_MAX, mesh->getXcomm());
+      if (core_x_root < 0) {
+        throw BoutException(
+            "Core wall options require a first-X rank in every X communicator");
+      }
+      int row =
+          mesh->firstX() && radial_model.walls && mesh->periodicY(mesh->xstart) ? 1 : 0;
+      // Every Y row broadcasts once, including private-flux rows.
+      MPI_Bcast(&row, 1, MPI_INT, core_x_root, mesh->getXcomm());
+      core_row = row != 0;
+      int present = row;
+      MPI_Allreduce(MPI_IN_PLACE, &present, 1, MPI_INT, MPI_MAX, BoutComm::get());
+      have_core = present != 0;
+      if (!have_core) {
+        radial_model.mode = RadialBoundary::no_slip;
+      }
+    }
+    core_zero_current =
+        have_core && radial_model.mode == RadialBoundary::no_slip_core_zero_current;
     radial_model.chi_ac =
         options["polarisation_ac_boundary"]
             .doc("Auxiliary AC wall condition: neumann (default) or dirichlet; "
                  "DC uses the phi wall rate, neglecting the pressure-potential "
                  "wall rate")
             .withDefault(bout::ion_energy::PolarisationACBoundary::neumann);
+    if (have_core
+        && radial_model.chi_ac != bout::ion_energy::PolarisationACBoundary::neumann) {
+      throw BoutException("Core wall options require polarisation_ac_boundary=neumann");
+    }
     radial_model.chi_flags =
         radial_model.chi_ac == bout::ion_energy::PolarisationACBoundary::neumann
             ? INVERT_AC_GRAD
@@ -105,6 +139,9 @@ PolarisationDrift::PolarisationDrift(std::string name, Options& alloptions,
                      .withDefault(std::string{"spectral"});
     if (chi_solver != "spectral" && chi_solver != "fv") {
       throw BoutException("chi_solver must be spectral or fv");
+    }
+    if (core_zero_current && chi_solver != "fv") {
+      throw BoutException("no_slip_core_zero_current requires chi_solver=fv");
     }
     output.write("polarisation_drift: chi_solver={}\n", chi_solver);
     polarisation_corrections =
@@ -164,6 +201,9 @@ PolarisationDrift::PolarisationDrift(std::string name, Options& alloptions,
     }
     wall_rate_inner.resize(static_cast<size_t>(mesh->LocalNy), 0.0);
     wall_rate_outer.resize(static_cast<size_t>(mesh->LocalNy), 0.0);
+    if (core_zero_current) {
+      initialiseCoreResponse();
+    }
     setPermissions(readOnly("species:{all_species}:charge"));
     setPermissions(readOnly("species:{ions}:AA"));
     for (const auto* field : {"density", "pressure", "temperature"}) {
@@ -180,8 +220,16 @@ PolarisationDrift::PolarisationDrift(std::string name, Options& alloptions,
     setPermissions(readOnly("fields:ion_boussinesq_coefficient"));
     for (const auto* field :
          {"vorticity", "ion_pressure_potential", "ion_mass_density", "ion_reynolds_x",
-          "ion_reynolds_z", "DivJReynolds", "DivJdia", "ion_wall_rate"}) {
+          "ion_reynolds_z", "DivJReynolds", "DivJdia"}) {
       setPermissions(readOnly(std::string{"fields:"} + field, Regions::Interior));
+    }
+    if (core_zero_current) {
+      setPermissions(readWrite("fields:ion_wall_rate"));
+    } else {
+      setPermissions(readOnly("fields:ion_wall_rate", Regions::Interior));
+    }
+    for (const auto* field : {"ion_viscous_x", "ion_diamagnetic_x"}) {
+      setPermissions(readIfSet(std::string{"fields:"} + field, Regions::Interior));
     }
     for (const auto* field :
          {"density_source", "momentum_source", "polarisation_density_source",
@@ -660,6 +708,52 @@ Field3D bout::ion_energy::fixedPolarisationPotential(
   return chi;
 }
 
+void PolarisationDrift::initialiseCoreResponse() {
+  const Field3D reference{boussinesq_coeff};
+  core_unit_response = zeroFrom(reference);
+  std::vector<BoutReal> inner(static_cast<size_t>(mesh->LocalNy), 0.0),
+      outer(inner.size(), 0.0);
+  if (mesh->firstX() && mesh->periodicY(mesh->xstart)) {
+    std::fill(inner.begin() + mesh->ystart, inner.begin() + mesh->yend + 1, 1.0);
+  }
+  mesh->communicate(core_unit_response);
+  bout::ion_energy::applyPolarisationBoundary(core_unit_response, radial_model.chi_ac,
+                                              &inner, &outer);
+  const Field3D residual =
+      -bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, core_unit_response);
+  core_unit_response += chiFVSolver->solve(residual, &residual);
+  mesh->communicate(core_unit_response);
+  bout::ion_energy::applyPolarisationBoundary(core_unit_response, radial_model.chi_ac,
+                                              &inner, &outer);
+  const auto faces =
+      bout::ion_energy::perpendicularFaces(boussinesq_coeff, core_unit_response);
+  const auto currents = bout::ion_energy::radialWallFaceFluxes(
+      -faces.x, zeroFrom(reference), zeroFrom(reference), zeroFrom(reference));
+  int invalid = 0;
+  if (mesh->firstX() && mesh->periodicY(mesh->xstart)) {
+    BoutReal conductance[2]{};
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+        const BoutReal current = currents.at("chi")(mesh->xstart, y, z);
+        conductance[0] += current;
+        conductance[1] += std::abs(current);
+      }
+    }
+    MPI_Comm comm_inner = mesh->getYcomm(0);
+    MPI_Allreduce(MPI_IN_PLACE, conductance, 2, MPI_DOUBLE, MPI_SUM, comm_inner);
+    core_conductance = conductance[0];
+    invalid =
+        !std::isfinite(core_conductance)
+        || std::abs(core_conductance) <= std::max(
+               1e-30, 64 * std::numeric_limits<BoutReal>::epsilon() * conductance[1]);
+  }
+  MPI_Allreduce(MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, BoutComm::get());
+  if (invalid) {
+    throw BoutException("Core zero-current boundary has zero or invalid conductance; "
+                        "another DC Dirichlet wall is required");
+  }
+}
+
 void PolarisationDrift::solveConservativePotential(const Field3D& rhs,
                                                    const Field3D& surviving_current) {
   if (mesh->periodicX) {
@@ -809,7 +903,9 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
   const bout::ion_energy::XZFaceFluxes reynolds{
       GET_NOBOUNDARY(Field3D, fields["ion_reynolds_x"]),
       GET_NOBOUNDARY(Field3D, fields["ion_reynolds_z"])};
-  const Field3D rates = GET_NOBOUNDARY(Field3D, fields["ion_wall_rate"]);
+  const Field3D rates = core_zero_current
+                            ? getNonFinal<Field3D>(fields["ion_wall_rate"])
+                            : GET_NOBOUNDARY(Field3D, fields["ion_wall_rate"]);
   if (radial_model.walls) {
     for (int y = 0; y < mesh->LocalNy; ++y) {
       wall_rate_inner[static_cast<size_t>(y)] = rates(mesh->xstart - 1, y, 0);
@@ -848,7 +944,61 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
       current_rhs += GET_NOBOUNDARY(Field3D, fields[optional]);
     }
   }
+  const auto optional_faces = [&](const char* name) {
+    return IS_SET_NOBOUNDARY(fields[name]) ? GET_NOBOUNDARY(Field3D, fields[name])
+                                           : zeroFrom(phi);
+  };
+  if (core_zero_current && mesh->firstX() && mesh->periodicY(mesh->xstart)) {
+    std::fill(wall_rate_inner.begin() + mesh->ystart,
+              wall_rate_inner.begin() + mesh->yend + 1, 0.0);
+  }
   solveConservativePotential(current_rhs, current_rhs - DivJReynolds);
+  if (core_zero_current) {
+    const auto base_faces = bout::ion_energy::perpendicularFaces(boussinesq_coeff, chi);
+    const auto base_currents = bout::ion_energy::radialWallFaceFluxes(
+        -base_faces.x, -reynolds.x, optional_faces("ion_viscous_x"),
+        optional_faces("ion_diamagnetic_x"));
+    BoutReal rate = 0.0;
+    // This guard and communicator match the existing vorticity core surface.
+    if (mesh->firstX() && mesh->periodicY(mesh->xstart)) {
+      BoutReal current = 0.0;
+      for (const auto& [name, flux] : base_currents) {
+        for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+          for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+            current += flux(mesh->xstart, y, z);
+          }
+        }
+      }
+      MPI_Comm comm_inner = mesh->getYcomm(0);
+      MPI_Allreduce(MPI_IN_PLACE, &current, 1, MPI_DOUBLE, MPI_SUM, comm_inner);
+      rate = -current / core_conductance;
+    }
+    // core_row is uniform within each X communicator; no PF row participates.
+    if (core_row) {
+      MPI_Bcast(&rate, 1, MPI_DOUBLE, core_x_root, mesh->getXcomm());
+      chi += rate * core_unit_response;
+    }
+    Field3D updated_rates = copy(rates);
+    if (mesh->firstX() && mesh->periodicY(mesh->xstart)) {
+      std::fill(wall_rate_inner.begin() + mesh->ystart,
+                wall_rate_inner.begin() + mesh->yend + 1, rate);
+      for (int x = 0; x < mesh->xstart; ++x) {
+        for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+          for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+            updated_rates(x, y, z) = rate;
+          }
+        }
+      }
+    }
+    set(fields["ion_wall_rate"], updated_rates);
+    mesh->communicate(chi);
+    bout::ion_energy::applyPolarisationBoundary(chi, radial_model.chi_ac,
+                                                &wall_rate_inner, &wall_rate_outer);
+    auxiliary_residual =
+        current_rhs - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, chi);
+    chi_residual = max(abs(auxiliary_residual), false);
+    chi_residual_max = std::max(chi_residual_max, chi_residual);
+  }
 
   // Use the same geometric chi currents as the residual, including wall faces.
   const auto chi_faces = bout::ion_energy::perpendicularFaces(boussinesq_coeff, chi);
@@ -1191,6 +1341,12 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
 }
 
 void PolarisationDrift::outputConservative(Options& state) {
+  if (core_zero_current) {
+    BoutReal residuals[2]{chi_residual, chi_residual_max};
+    MPI_Allreduce(MPI_IN_PLACE, residuals, 2, MPI_DOUBLE, MPI_MAX, BoutComm::get());
+    chi_residual = residuals[0];
+    chi_residual_max = residuals[1];
+  }
   balance.output(state, "polarisation_drift", diagnose);
   const auto Nnorm = get<BoutReal>(state["Nnorm"]);
   const auto Tnorm = get<BoutReal>(state["Tnorm"]);

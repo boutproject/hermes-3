@@ -20,7 +20,8 @@
 #include <string>
 #include <vector>
 
-BOUT_ENUM_CLASS_NS(bout::ion_energy, RadialBoundary, fixed, free_slip, no_slip);
+BOUT_ENUM_CLASS_NS(bout::ion_energy, RadialBoundary, fixed, free_slip, no_slip,
+                   no_slip_core_zero_current, no_slip_core_average);
 BOUT_ENUM_CLASS_NS(bout::ion_energy, PolarisationACBoundary, neumann, dirichlet);
 
 namespace bout::ion_energy {
@@ -255,6 +256,10 @@ private:
   bout::ion_energy::RadialBoundaryModel radial_model;
   std::vector<BoutReal> wall_rate_inner; ///< Current inner wall dphi/dt, by local y
   std::vector<BoutReal> wall_rate_outer; ///< Current outer wall dphi/dt, by local y
+  bool uniform_core_wall{false}, core_wall_owner{false};
+  BoutReal core_projection_change{0.0};
+  void projectCoreBoundaryState();
+  void outputCoreWallState(Options& output) const;
 
   int phi_max_iterations; ///< Maximum number of Vort,E -> phi, Pi iterations
   BoutReal phi_atol;      ///< Absolute tolerance on phi
@@ -270,10 +275,12 @@ private:
   VectorMetric Curlb_B; // Curvature vector Curl(b/B)
 
   // Divergence of currents
-  Field3D DivJdia;          ///< Divergence of diamagnetic current
-  Field3D reynolds_work;    ///< Face work of the X-Z Reynolds current
-  Field3D DivJReynolds;     ///< Divergence of Reynolds stress current
-  Field3D DivJviscous{0.0}; ///< Divergence of nu grad_perp(Vort)
+  Field3D DivJdia;            ///< Divergence of diamagnetic current
+  Field3D reynolds_work;      ///< Face work of the X-Z Reynolds current
+  Field3D DivJReynolds;       ///< Divergence of Reynolds stress current
+  Field3D DivJviscous{0.0};   ///< Divergence of nu grad_perp(Vort)
+  Field3D viscous_x{0.0};     ///< Increasing-coordinate stress faces
+  Field3D diamagnetic_x{0.0}; ///< Centred increasing-coordinate radial current
 
   // Divergence of energy fluxes (polarisation is read from completed state)
   Field3D DivEExB;      ///< E×B advection of total ion energy, including Kperp

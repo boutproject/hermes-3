@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
 """Recovery and core-wall properties from saved hermes-3 outputs."""
 
+import shlex
+import shutil
 import sys
 from pathlib import Path
 
 import numpy as np
 import xhermes
+from boututils.run_wrapper import launch_safe
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ion_energy_test import launch, parser
 
 HERE = Path(__file__).resolve().parent
-args = parser(__doc__).parse_args()
+cli = parser(__doc__)
+cli.add_argument(
+    "--phase", choices=("all", "recovery", "core", "fallback"), default="all"
+)
+args = cli.parse_args()
 template = HERE.parent / "fv-ion-energy/data/BOUT.inp"
 
 
-def run(label, nxpe=1, *, diagnose=False, overrides=()):
+def run(label, nxpe=1, *, diagnose=False, overrides=(), restart_from=None):
     settings = [
         f"NXPE={nxpe}",
         "mesh:ny=32",
@@ -41,7 +48,21 @@ def run(label, nxpe=1, *, diagnose=False, overrides=()):
         *overrides,
     ]
     merged = {item.split("=", 1)[0]: item for item in settings}
-    path = launch(args, label, template, tuple(merged.values()), nproc=4 * nxpe)
+    if restart_from is None:
+        path = launch(args, label, template, tuple(merged.values()), nproc=4 * nxpe)
+    else:
+        path = args.output_root / label
+        path.mkdir(parents=True, exist_ok=False)
+        shutil.copyfile(template, path / "BOUT.inp")
+        for checkpoint in restart_from.glob("BOUT.restart.*.nc"):
+            shutil.copyfile(checkpoint, path / checkpoint.name)
+        command = [str(args.exe.resolve()), "-d", str(path.resolve()), "restart=true"]
+        launch_safe(
+            shlex.join([*command, *merged.values()]),
+            nproc=4 * nxpe,
+            mthread=1,
+            output=shlex.quote(str(path / "run.log")),
+        )
     with xhermes.open(
         path, unnormalise=False, keep_xboundaries=True, keep_yboundaries=False
     ) as data:
@@ -54,33 +75,182 @@ def run(label, nxpe=1, *, diagnose=False, overrides=()):
     return ds, path
 
 
-recovery = (
-    "mesh:Lrad=0.0039",
-    "Vort:function=0.9",
-    "Eion:function=20+0.01*cos(z)+0.001*cos(y)",
-    "solver:output_step=1e-7",
-    "evolve_vorticity_ion_energy:phi_max_iterations=2000",
-    "evolve_vorticity_ion_energy:phi_reset_initial_guess=true",
-)
-unrelaxed, _ = run(
-    "recovery-none",
-    diagnose=True,
-    overrides=(*recovery, "evolve_vorticity_ion_energy:phi_relaxation=none"),
-)
-adaptive, _ = run(
-    "recovery-adaptive",
-    diagnose=True,
-    overrides=(*recovery, "evolve_vorticity_ion_energy:phi_relaxation=adaptive"),
-)
-default, _ = run("recovery-default", diagnose=True, overrides=recovery)
-distributed, _ = run("recovery-distributed", nxpe=2, diagnose=True, overrides=recovery)
-for name in ("phi", "ion_pressure_potential", "Tion", "Eion", "Vort"):
-    np.testing.assert_array_equal(default[name], adaptive[name])
-    np.testing.assert_allclose(default[name], distributed[name], rtol=0, atol=1e-9)
-    np.testing.assert_allclose(
-        unrelaxed[name].isel(t=0), adaptive[name].isel(t=0), rtol=0, atol=1e-9
+if args.phase in ("all", "recovery"):
+    recovery = (
+        "mesh:Lrad=0.0039",
+        "Vort:function=0.9",
+        "Eion:function=20+0.01*cos(z)+0.001*cos(y)",
+        "solver:output_step=1e-7",
+        "evolve_vorticity_ion_energy:phi_max_iterations=2000",
+        "evolve_vorticity_ion_energy:phi_reset_initial_guess=true",
     )
-assert int(adaptive.ion_phi_iterations.isel(t=-1)) < int(
-    unrelaxed.ion_phi_iterations.isel(t=-1)
-)
-print("Recovery fixed point, default and decomposition checks passed")
+    unrelaxed, _ = run(
+        "recovery-none",
+        diagnose=True,
+        overrides=(*recovery, "evolve_vorticity_ion_energy:phi_relaxation=none"),
+    )
+    adaptive, _ = run(
+        "recovery-adaptive",
+        diagnose=True,
+        overrides=(*recovery, "evolve_vorticity_ion_energy:phi_relaxation=adaptive"),
+    )
+    default, _ = run("recovery-default", diagnose=True, overrides=recovery)
+    distributed, _ = run(
+        "recovery-distributed", nxpe=2, diagnose=True, overrides=recovery
+    )
+    for name in ("phi", "ion_pressure_potential", "Tion", "Eion", "Vort"):
+        np.testing.assert_array_equal(default[name], adaptive[name])
+        np.testing.assert_allclose(default[name], distributed[name], rtol=0, atol=1e-9)
+        np.testing.assert_allclose(
+            unrelaxed[name].isel(t=0), adaptive[name].isel(t=0), rtol=0, atol=1e-9
+        )
+    assert int(adaptive.ion_phi_iterations.isel(t=-1)) < int(
+        unrelaxed.ion_phi_iterations.isel(t=-1)
+    )
+    print("Recovery fixed point, default and decomposition checks passed")
+
+
+def check_core(data, mode):
+    core = data.isel(y=slice(8, 24))
+    # Physical wall potential is the midpoint of the first cell and its guard.
+    wall = 0.5 * (core.phi.isel(x=1) + core.phi.isel(x=2))
+    assert float(abs(wall.mean("z") - wall.mean(("y", "z"))).max()) < 1e-12
+    assert float(data.ion_core_wall_potential_spread.max()) < 1e-12
+    assert float(data.ion_core_wall_projection_change.max()) > 0
+    rate = core.phi_wall_rate.isel(x=1).mean("z")
+    chi_wall = 0.5 * (core.ion_chi.isel(x=1) + core.ion_chi.isel(x=2))
+    np.testing.assert_allclose(chi_wall.mean("z"), rate, rtol=0, atol=1e-12)
+    if mode == "no_slip_core_average":
+        normal = np.sqrt(0.5 * (core.g11.isel(x=1) + core.g11.isel(x=2)))
+        area = (
+            0.5
+            * (core.J.isel(x=1) + core.J.isel(x=2))
+            * normal
+            * core.dy.isel(x=2)
+            * core.dz.isel(x=2)
+        )
+        meta = data.attrs["metadata"]
+        raw_rate = (
+            100
+            / (meta["rho_s0"] * meta["Omega_ci"])
+            * normal
+            * 2
+            * (core.phi.isel(x=2).mean("z") - wall.mean("z"))
+            / core.dx.isel(x=2)
+        )
+        expected = (raw_rate * area).sum("y") / area.sum("y")
+        np.testing.assert_allclose(rate.mean("y"), expected, rtol=1e-10, atol=1e-12)
+    else:
+        # For the prescribed constant radial curvature, the diamagnetic current
+        # is 2*(Pi+Pe)*bxcvx/(Bnorm*B). Polarisation faces already include area.
+        pressure = (core["Nd+"] + core.Nimpurity) * core.Tion + core.Pe
+        meta = data.attrs["metadata"]
+        current_density = 2 * pressure * 1e-5 / (meta["Bnorm"] * core.Bxy)
+        dia = (
+            0.5
+            * (
+                (core.J * current_density).isel(x=1)
+                + (core.J * current_density).isel(x=2)
+            )
+            * core.dy.isel(x=2)
+            * core.dz.isel(x=2)
+        )
+        outward = -core.polarisation_flux_x.isel(x=1) - dia
+        scale = abs(core.polarisation_flux_x.isel(x=1)).sum(("y", "z")) + abs(dia).sum(
+            ("y", "z")
+        )
+        assert float((abs(outward.sum(("y", "z"))) / scale).max()) < 1e-9
+        assert float(abs(dia.sum(("y", "z"))).min()) > 0
+
+
+if args.phase in ("all", "core"):
+    core_settings = (
+        "e:type=quasineutral,evolve_pressure,evolve_momentum",
+        "Ve:bndry_all=neumann",
+        "NVe:function=0",
+        "evolve_vorticity_ion_energy:phi_boundary_velocity=100",
+        "evolve_vorticity_ion_energy:initial_phi=0.2+0.04*cos(y)+0.02*x",
+        "mesh:bxcvx=1e-5",
+    )
+    for mode in ("no_slip_core_average", "no_slip_core_zero_current"):
+        settings = (
+            *core_settings,
+            f"evolve_vorticity_ion_energy:radial_boundary={mode}",
+        )
+        reference, _ = run(mode, diagnose=True, overrides=settings)
+        distributed, _ = run(
+            mode + "-distributed", nxpe=2, diagnose=True, overrides=settings
+        )
+        quiet, quiet_path = run(mode + "-quiet", nxpe=2, overrides=settings)
+        check_core(reference, mode)
+        check_core(distributed, mode)
+        for name in ("phi", "Eion", "Vort", "Tion", "Nd+", "Nimpurity", "Pe"):
+            np.testing.assert_allclose(
+                reference[name], distributed[name], rtol=0, atol=1e-10
+            )
+            np.testing.assert_array_equal(distributed[name], quiet[name])
+        # Power accounting must remain available without volume diagnostics.
+        for side in ("core", "pf", "outer"):
+            name = "balance_polarisation_drift_ion_energy_radial_polarisation_" + side
+            assert np.isfinite(quiet[name]).all(), name
+            np.testing.assert_array_equal(distributed[name], quiet[name])
+        radial_power = sum(
+            quiet["balance_polarisation_drift_ion_energy_radial_polarisation_" + side]
+            for side in ("core", "pf", "outer")
+        )
+        np.testing.assert_allclose(
+            radial_power,
+            quiet.balance_ion_energy_ion_energy_out_polarisation,
+            rtol=1e-10,
+            atol=1e-12,
+        )
+        with xhermes.open(
+            quiet_path, unnormalise=True, keep_xboundaries=False, keep_yboundaries=False
+        ) as data:
+            power = xhermes.balance(data, derivative="difference").compute()
+        for name in ("content", "input", "output", "bulk", "rate", "residual"):
+            assert np.isfinite(power[name]).all(), (mode, name, power.attrs)
+        supplied = np.trapezoid(power.input - power.output + power.bulk, power.t)
+        change = float(power.content.isel(t=-1) - power.content.isel(t=0))
+        assert abs(change - supplied) / float(power.content.isel(t=0)) < 1e-8
+
+    # A checkpoint from ordinary no-slip has nonuniform stored core potential.
+    _, checkpoint = run(
+        "restart-source",
+        overrides=(
+            *core_settings,
+            "evolve_vorticity_ion_energy:radial_boundary=no_slip",
+        ),
+    )
+    for mode in ("no_slip_core_average", "no_slip_core_zero_current"):
+        resumed, _ = run(
+            "restart-" + mode,
+            diagnose=True,
+            overrides=(
+                *core_settings,
+                f"evolve_vorticity_ion_energy:radial_boundary={mode}",
+            ),
+            restart_from=checkpoint,
+        )
+        check_core(resumed, mode)
+    print(
+        "Core rates, zero current, restart projection and power balance checks passed"
+    )
+
+if args.phase in ("all", "core", "fallback"):
+    fallback = None
+    for mode in ("no_slip", "no_slip_core_average", "no_slip_core_zero_current"):
+        data, _ = run(
+            "no-core-" + mode,
+            overrides=(
+                f"evolve_vorticity_ion_energy:radial_boundary={mode}",
+                "evolve_vorticity_ion_energy:phi_boundary_velocity=100",
+                "mesh:ixseps1=0",
+                "mesh:ixseps2=0",
+            ),
+        )
+        if fallback is not None:
+            for name in ("phi", "Eion", "Vort", "Tion", "Nd+", "Nimpurity", "Pe"):
+                np.testing.assert_array_equal(fallback[name], data[name])
+        fallback = data
+    print("No-core fallback matches ordinary no-slip outputs")
