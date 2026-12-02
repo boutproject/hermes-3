@@ -19,42 +19,87 @@ Configuration
 Use :ref:`sec-evolve_density` and :ref:`sec-evolve_momentum` for each ion
 species, and :ref:`sec-evolve_pressure` for electrons. Ion pressure is
 supplied by this component, so omit independent ion pressure evolution.
+For a tokamak with a physical core wall, the recommended settings impose zero
+net current and zero summed work through that wall, as described in
+:ref:`subsec-ion-energy-core-boundary-work`. They also close radial E×B and
+diamagnetic particle/energy advection. Local toroidally averaged currents and
+polarisation-carried thermal and parallel kinetic energy can remain; this
+configuration does not guarantee zero total core power.
+
 For example, a deuterium--helium mixture with evolved electron momentum
-can be configured as:
+can be configured as follows. The advection settings below close all radial
+walls, including the private-flux and outer boundaries:
 
 .. code-block:: ini
 
    [hermes]
-   components = e, d+, he++, evolve_vorticity_ion_energy, polarisation_drift
+   components = (e, d+, he++, evolve_vorticity_ion_energy,
+                 polarisation_drift, diamagnetic_drift)
 
    [e]
    type = quasineutral, evolve_pressure, evolve_momentum
    charge = -1
    AA = 1 / 1836
+   bndry_flux = false # Close radial E×B particle, momentum and energy advection.
+   poloidal_flows = false # Match the ion-energy setting below.
 
    [d+]
    type = evolve_density, evolve_momentum
    charge = 1
    AA = 2
+   bndry_flux = false
+   poloidal_flows = false
 
    [he++]
    type = evolve_density, evolve_momentum
    charge = 2
    AA = 4
+   bndry_flux = false
+   poloidal_flows = false
 
    [evolve_vorticity_ion_energy]
    average_atomic_mass = 2.0
    phi_solver = fv
+   poloidal_flows = false
+   # Cancel the integrated current through the core boundary
+   radial_boundary = no_slip_core_zero_current
+   # Positive wall-relaxation speed in m/s; example value.
+   phi_boundary_velocity = 1000
+   # Make the toroidal mean of psi uniform over the core wall.
+   core_psi_wall = surface_mean_dc
+   # Use core-surface mean pressures for the diamagnetic wall current.
+   core_diamagnetic_face = surface_mean
+   # Remove toroidal variations of Reynolds current through the core wall.
+   core_reynolds_ac = closed
+   # Independent target treatment: close diamagnetic current at Y targets.
+   diamagnetic_target_current = closed
 
    [polarisation_drift]
    implementation = conservative
    chi_solver = fv
+   polarisation_ac_boundary = neumann # Default; enforced for common-core walls.
+
+   [diamagnetic_drift]
+   form = divergence
+   radial_boundary = closed # Close diamagnetic particle/energy advection.
+
+The three options ``core_psi_wall``, ``core_diamagnetic_face`` and
+``core_reynolds_ac`` must be set as shown together to close the toroidally
+varying normal chi current. ``diamagnetic_target_current`` controls Y targets
+and does not close the core face. These recommended values are opt-in; the
+solver's option defaults are unchanged.
 
 Select ``polarisation_drift:implementation = conservative`` with exactly one
 ion-energy component; ``legacy`` remains the default for ``vorticity``.
 The ``zero_current`` electron closure has no kinetic equation or parallel
 force balance. Its unpaired work can vanish in Y-invariant benchmarks;
 use evolved electron momentum for a general closed-energy model.
+
+Set ``poloidal_flows`` consistently in every charged species section and in
+``[evolve_vorticity_ion_energy]``. The example disables it everywhere; enable
+it everywhere to include poloidal transport. Enabling density and momentum
+transport without its ion-energy counterpart removes particles without their
+poloidal total-energy transport.
 
 Equations and energy recovery
 -----------------------------
@@ -91,13 +136,8 @@ The evolved quantities and temperature recovery are
 Perpendicular energy includes the combined E×B and diamagnetic flow.
 Recovery clips thermal pressure to nonnegative values and soft-floors total
 ion density using ``density_floor``; significant floors can change the sum
-of assigned species pressures. The coupled phi/psi iteration requires
-relative updates below ``phi_rtol``, scaled by ``abs(f) + phi_atol``, and a
-forward-vorticity residual below ``vort_atol + phi_rtol*max(abs(Vort))``.
-``phi_atol`` is a potential scale in eV. Adaptive recovery also checks the
-raw pressure defect, as described below. If the iteration cap is reached,
-``phi_accept_factor`` controls acceptance of the remaining normalised errors;
-otherwise recovery raises a recoverable RHS error.
+of assigned species pressures. The convergence tests and iteration-cap
+controls are described in :ref:`subsec-ion-energy-iteration-controls`.
 
 The forward operator and perpendicular energy share finite-volume X-Z
 faces, including cross metric g13, and obey integration by parts with wall
@@ -119,7 +159,7 @@ The time evolution is
       &= -\nabla\cdot(\mathbf{Q}_{E\times B}
                      +\mathbf{Q}_{\mathrm{electric}}+\mathbf{Q}_\parallel
                      +\mathbf{Q}_{\mathrm{pol}})
-         -\phi\nabla\cdot\mathbf{J}_e - H_{\nu,e} + S_i.
+         -\phi\nabla\cdot\mathbf{J}_e - H_{\nu,e} + S_i + Q_{\mathrm{ext}}.
    \end{aligned}
 
 Here :math:`-\boldsymbol{\Gamma}` is the skew-symmetric Reynolds current,
@@ -144,7 +184,7 @@ optional poloidal flows add the existing X-Y advection. Limiting can reduce
 local convergence orders near extrema. The independent continuum Reynolds
 reference and the 3D MMS check this discretisation.
 
-The energy fluxes are
+With unmodified polarisation particle flux, the energy fluxes are
 
 .. math::
 
@@ -162,6 +202,7 @@ The energy fluxes are
       & \rho &= \sum_s A_s n_s.
    \end{aligned}
 
+Here :math:`Q_{\mathrm{ext}}` is the configured external ion heating.
 Currents and parallel enthalpy use completed species momentum and sheath
 guards. Electron diamagnetic work is paired with its thermal equation;
 parallel electrical work belongs to the electron momentum equation.
@@ -180,12 +221,12 @@ Periodic planes reject an unsolvable mean RHS instead of projecting it out.
 Chi excludes viscosity and numerical potential damping. Its current is
 :math:`\mathbf{J}_{\rm pol}=-c\nabla_\perp\chi-\boldsymbol{\Gamma}`.
 Each species carries particles with weight :math:`A_s n_s/(Z_s\rho)` and
-momentum with that weight times :math:`A_s V_{\parallel s}`. Interior
-weights are arithmetic face averages; wall weights use local face mass
-fractions, temperatures and velocities. Work uses the local
+momentum with that weight times :math:`A_s V_{\parallel s}`. Work uses the
+local wall midpoint
 :math:`\Phi_w=\phi_b+\psi_w(z)`. Complete Reynolds and chi wall currents
 are retained, so polarisation can carry signed radial particle and energy
-flux even with Neumann chi AC.
+flux even with Neumann chi AC. Weight choices and low-density limiting are
+described in :ref:`subsec-ion-energy-polarisation-transport`.
 
 All species ``energy_source`` fields supply thermal energy. Ion particle
 and momentum sources also change parallel kinetic energy, giving
@@ -212,6 +253,175 @@ same amount subtracted from Eion. Current, work and heating share faces.
 physical vorticity, with no explicit total-energy source; recovery changes
 the thermal/kinetic partition. Both viscosity and damping remain outside chi.
 
+.. _subsec-ion-energy-potential-solves:
+
+Potential solves
+----------------
+
+``[evolve_vorticity_ion_energy] phi_solver = fv`` and
+``[polarisation_drift] chi_solver = fv`` select direct finite-volume X-Z
+inverses. Both options default to ``spectral``. The recommended configuration
+above selects FV for both. Spectral inverses are approximate; defect corrections
+use the same FV forward operator as the perpendicular kinetic energy.
+
+The direct inverse requires Z-independent finite coefficients and geometry,
+uniform spacing along each Z line, complete local Z lines, and at least two
+interior X cells with adjacent guards per rank. At startup, the inverse is
+checked against the forward operator; a relative residual above ``1e-10`` is
+an error. Periodic X or two Neumann DC walls require a zero volume-integrated
+source on every Y slice. For that constant null mode, the inverse pins one DC
+cell and then subtracts the arithmetic X mean to fix the potential gauge.
+Defect refinement allows compatibility roundoff at the original source scale.
+
+Finite-volume stencil
+~~~~~~~~~~~~~~~~~~~~~
+
+Recovery and conservative polarisation use ``Div_a_Grad_perp_XZ`` with
+``a = average_atomic_mass / Bxy^2``. Both retain physical radial face currents.
+Let ``x`` and ``z`` subscripts denote the upper neighbors of cell ``i``.
+The diagonal area-integrated face fluxes are
+
+.. code-block:: text
+
+   Fx = (a_i+a_x)/2 * (J_i*g11_i*dz_i+J_x*g11_x*dz_x)
+        / (dx_i+dx_x) * dy_i * (f_x-f_i)
+   Fz = (a_i+a_z)/2 * (J_i*g33_i*dx_i+J_z*g33_z*dx_z)
+        / (dz_i+dz_z) * dy_i * (f_z-f_i).
+
+At each upper X-Z corner, ``q = mean(a) * mean(J*g13)``. The cross contributions
+are ``q/2 * (f_z-f_i+f_xz-f_x)`` towards X and
+``q/2 * (f_x-f_i+f_xz-f_z)`` towards Z. Each face averages its two neighboring
+corner contributions and multiplies by ``dy_i``. The forward operator is
+``(Fx_i-Fx_xm+Fz_i-Fz_zm)/(J*dx*dy*dz)_i``.
+
+Only adjacent X guards enter this stencil. Interprocessor guards must be
+communicated; physical guards encode the wall conditions described in
+:ref:`sec-radial_wall_boundary`. Recovery uses ``Phi = phi + psi`` and
+``phi_guard = 2*phi_wall-phi_interior``. At fixed psi, a homogeneous Phi
+correction has ``delta_guard = -delta_interior`` in every Z mode. Chi DC
+uses midpoint Dirichlet data at the wall rate; its AC condition is selected
+by ``polarisation_ac_boundary`` and the core current settings.
+
+.. _subsec-ion-energy-iteration-controls:
+
+Iteration controls
+~~~~~~~~~~~~~~~~~~
+
+Recovery holds interior Phi fixed while updating pressure. Its convergence
+criteria are phi and psi updates smaller than
+``phi_rtol * (abs(f) + phi_atol)``, and a forward-vorticity residual smaller than
+``vort_atol + phi_rtol*max(abs(Vort))``. ``phi_atol`` is a potential scale in eV.
+With adaptive recovery, the raw pressure defect is also checked; see
+:ref:`subsec-ion-energy-adaptive-recovery`. The normalized errors are reduced
+with a fused nonblocking maximum and used one iteration later, so a converged
+call takes at least two iterations.
+
+At ``phi_max_iterations`` (default 100), errors up to ``phi_accept_factor``
+(default 100) are accepted. Larger errors raise ``BoutRhsFail``, which CVODE
+handles as a recoverable RHS failure. ``phi_accept_factor = 1`` requires errors
+within tolerance at the cap; ``inf`` always accepts the cap.
+
+Spectral chi uses the same delayed convergence decision. Its FV residual
+tolerance is ``chi_atol + chi_rtol*max(abs(current_rhs - DivJReynolds))``, with
+defaults ``chi_atol = 1e-10`` and ``chi_rtol = 1e-8``.
+``polarisation_corrections`` limits refinements after the initial chi solve;
+it defaults to 10 for spectral and zero for FV. FV refinements use the direct
+inverse. ``chi_accept_factor`` has the same cap-acceptance meaning and default
+of 100. Both chi solvers start from zero interior chi on every RHS call.
+
+The remaining chi residual measures auxiliary approximation accuracy; it is
+not a global energy defect. User overrides of radial inverse flags and chi
+DC-removal flags are rejected because the wall model determines these data.
+
+.. _subsec-ion-energy-polarisation-transport:
+
+Polarisation transport options
+------------------------------
+
+These options belong in ``[polarisation_drift]`` and apply to
+``implementation = conservative`` with ``evolve_vorticity_ion_energy``.
+For example, to limit low-density particle transport:
+
+.. code-block:: ini
+
+   [polarisation_drift]
+   implementation = conservative
+   polarisation_density_threshold = 0.02 # In units of Nnorm; default 0.
+   polarisation_transport_weights = central # Default; alternative: upwind.
+
+The threshold defaults to zero, disabling the limiter. For a positive threshold,
+the particle flux is the polarisation current multiplied by
+
+.. math::
+
+   s = \frac{\max(\rho,0)}
+            {\operatorname{softFloor}(\rho,\overline{A}\,n_{\mathrm{threshold}})},
+   \qquad \rho=\sum_s A_s n_s,
+
+using the actual ion mass density before flooring. The factor approaches zero
+at low density and one at high density. Each X-Z face uses the current's upwind
+donor; a physical wall uses its adjacent physical cell. The donor changes at
+zero current, so the limited flux remains continuous.
+
+Density, parallel momentum, thermal energy and parallel kinetic energy follow
+the limited particle flux. Current and work flux ``(phi + psi)*Jpol`` retain
+their full values, preserving the perpendicular-energy exchange. Particle
+charge transport can therefore differ from the polarisation current. Optional
+poloidal transport scales cell-centered particle weights by the limiter and
+leaves the work weight unscaled.
+
+``polarisation_transport_weights = central`` uses arithmetic weights between
+physical cells. ``upwind`` uses the same donor for composition and per-particle
+thermal energy and momentum. At physical radial walls, both modes use species
+mass fractions from the adjacent physical cell because density guards need not
+be valid. These fractions are shared by particle, momentum and transported-energy
+fluxes and their wall ledgers. Central temperature and velocity weights use
+wall midpoints. Wall work always uses the local potential midpoint.
+
+Four scalars are saved with either value of ``diagnose``:
+
+.. list-table:: Polarisation charge and limiter diagnostics
+   :header-rows: 1
+
+   * - Output
+     - Meaning
+   * - ``polarisation_charge_mismatch_l2``
+     - Volume-weighted RMS of ``DivJpol + sum(Z_s*polarisation_density_source_s)``,
+       in A m\ :sup:`-3` after conversion.
+   * - ``polarisation_charge_mismatch_linf``
+     - Maximum absolute mismatch, in A m\ :sup:`-3` after conversion.
+   * - ``polarisation_charge_mismatch_rel``
+     - RMS mismatch divided by RMS ``DivJpol``; zero when both vanish, infinity
+       for nonzero mismatch and zero ``DivJpol``.
+   * - ``polarisation_limiter_volume_fraction``
+     - Physical volume fraction where ``s < 0.5``.
+
+With ``diagnose = true``, ``polarisation_charge_mismatch`` saves the corresponding
+3D field. Reductions use physical cells and run only at output times.
+``polarisation_wall_energy_weight`` includes the density-limited thermal and
+parallel kinetic weights, so multiplying it by ``polarisation_flux_x``
+reconstructs X-Z wall power, with the face orientation and SI conversions applied.
+``polarisation_wall_work_weight`` retains the full local potential midpoint;
+``polarisation_wall_thermal_weight`` contains the limited transported weight.
+Saved X-Z faces exclude optional poloidal X-Y transport.
+
+The signed energy-flux divergences saved with ``diagnose = true`` are
+``DivEpol_work`` for the full-current work flux and ``DivEpol_transport`` for
+thermal and parallel kinetic energy carried by the particle flux.
+``DivEpol_phi_work`` and ``DivEpol_psi_work`` separate the work contributions.
+Each includes physical-wall corrections and any optional poloidal contribution.
+Positive divergence removes ion energy, and the identities are
+
+.. code-block:: text
+
+   DivEpol = DivEpol_work + DivEpol_transport
+   DivEpol_work = DivEpol_phi_work + DivEpol_psi_work
+
+up to roundoff. Psi work is already included in ``DivEpol_work``. These
+outputs retain the arithmetic used in the evolved energy equation. See
+:ref:`subsec-ion-energy-source-diagnostics` for source and momentum attribution,
+and :ref:`subsec-ion-energy-balances` for radial particle and energy ledgers.
+
 .. _sec-radial_wall_boundary:
 
 Radial wall treatments
@@ -219,7 +429,7 @@ Radial wall treatments
 
 Nonperiodic X requires two radial guards and complete periodic Z lines on
 each rank. Electrostatic guards reflect about the Z-uniform midpoint
-:math:`\phi_b`; pressure and pressure potential have Neumann guards.
+:math:`\phi_b`; pressure and pressure potential have Neumann guards by default.
 Normal E×B energy advection is closed in all modes:
 
 .. list-table::
@@ -241,9 +451,22 @@ Normal E×B energy advection is closed in all modes:
      - Evolving
      - Neumann / closed
      - :math:`d\phi_b/dt`
+   * - ``no_slip_core_average``
+     - Evolving; one core-surface value
+     - Neumann / closed
+     - Area-weighted mean no-slip rate
+   * - ``no_slip_core_zero_current``
+     - Evolving; one core-surface value
+     - Neumann / closed
+     - Rate giving zero net core current
 
-For ``no_slip``, ``phi_boundary_velocity`` must be finite and positive in m/s.
-With inward normal n, the wall law is
+The two common-core modes use ordinary ``no_slip`` treatment at private-flux
+and outer walls. See :ref:`subsec-ion-energy-core-wall-controls` for their
+requirements. The optional :ref:`subsec-ion-energy-core-boundary-work` settings
+modify the core faces of either common-core mode.
+
+All no-slip modes require finite, positive ``phi_boundary_velocity`` in m/s.
+For ordinary ``no_slip``, with inward normal n, the wall law is
 
 .. math::
 
@@ -256,11 +479,14 @@ in solver Vort guards and preserved in restarts; normal output Vort remains
 physical vorticity. Explicitly disabling ``Vort:evolve_bndry`` is an error.
 Periodic X skips wall storage and retains its potential gauge.
 
-Chi AC is Neumann by default, or zero-midpoint Dirichlet. Its DC midpoint
-approximates the wall rate by neglecting :math:`\partial_t\psi_w`.
+Chi AC is Neumann by default. Zero-midpoint Dirichlet is available for ``fixed``,
+``free_slip`` and ``no_slip``; the common-core modes require Neumann. Its DC
+midpoint approximates the wall rate by neglecting :math:`\partial_t\psi_w`.
 These potential conditions do not imply a zero normal current: DC and
 cross-metric contributions can remain. The same full current must be used
 in continuity and boundary energy transport.
+
+.. _subsec-ion-energy-adaptive-recovery:
 
 Adaptive wall pressure recovery
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -282,6 +508,8 @@ Adaptive recovery improves convergence; it does not repair a negative unfloored
 thermal-energy margin. Use ``ion_thermal_margin_min`` and ``ion_thermal_deficit``
 alongside the recovery convergence diagnostics.
 
+.. _subsec-ion-energy-core-wall-controls:
+
 Core wall controls
 ~~~~~~~~~~~~~~~~~~
 
@@ -293,9 +521,11 @@ Two optional ``radial_boundary`` modes use one area-weighted core wall potential
   zero, including polarisation, Reynolds and diamagnetic contributions. Viscous
   radial faces are closed by the no-slip condition.
 
-Both modes project the core potential on initialisation and restart and require
-``polarisation_ac_boundary = neumann`` in ``[polarisation_drift]``. Zero-current mode
-also requires ``chi_solver = fv``. With no core wall, either mode falls back to
+Both modes project the core potential on initialisation and restart and use
+``polarisation_ac_boundary = neumann`` in ``[polarisation_drift]``. This is the
+default when the option is omitted. An explicit ``dirichlet`` setting is rejected
+at initialisation when a core wall is present. Zero-current mode also requires
+``chi_solver = fv``. With no core wall, either mode falls back to
 ordinary ``no_slip``. Private-flux and outer walls retain ordinary no-slip rates.
 The radial boundary default remains ``fixed``.
 All no-slip modes require ``phi_boundary_velocity``, specified in m/s.
@@ -306,27 +536,44 @@ mean rate in V, V and V/s. They are available with full diagnostics disabled.
 Core collectives include only first-X ranks with closed Y surfaces; the unit
 chi response spans the full X domain and is broadcast along the core X rows.
 
-Hybrid core walls
-~~~~~~~~~~~~~~~~~
+.. _subsec-ion-energy-core-boundary-work:
 
-With either common-core wall mode, three optional settings modify the core face:
+Core boundary work
+~~~~~~~~~~~~~~~~~~
+
+The pressure-potential boundary value and diamagnetic/Reynolds currents through
+the core face are controlled by ``core_psi_wall``, ``core_diamagnetic_face`` and
+``core_reynolds_ac``. Their defaults are
+``core_psi_wall = neumann``, ``core_diamagnetic_face = open`` and
+``core_reynolds_ac = open``. Changing any of these settings requires
+``radial_boundary = no_slip_core_average`` or
+``radial_boundary = no_slip_core_zero_current``.
+
+The following settings impose zero net current and zero summed work through
+the core wall. Here DC denotes the toroidal (Z) mean, and AC denotes its
+toroidally varying part:
 
 .. code-block:: ini
 
    [evolve_vorticity_ion_energy]
+   # Use a common core wall potential with zero net core current.
    radial_boundary = no_slip_core_zero_current
+   # Wall potential relaxation speed in m/s.
    phi_boundary_velocity = 1000
-   core_psi_wall = surface_mean_dc
-   core_diamagnetic_face = surface_mean
-   core_reynolds_ac = closed
+   # Set the DC psi wall value to the core surface mean; retain its AC part.
+   core_psi_wall = surface_mean_dc       # Default: neumann
+   # Use surface-mean pressures in the diamagnetic core face current.
+   core_diamagnetic_face = surface_mean # Default: open
+   # Close the AC Reynolds core face current; retain its DC current.
+   core_reynolds_ac = closed            # Default: open
 
    [polarisation_drift]
+   # Use conservative polarisation transport.
    implementation = conservative
+   # FV chi is required to close the toroidally varying normal current.
    chi_solver = fv
+   # Default; enforced when a core wall is present.
    polarisation_ac_boundary = neumann
-
-Their defaults are ``neumann``, ``open`` and ``open``, respectively. A nondefault
-core option requires ``no_slip_core_average`` or ``no_slip_core_zero_current``.
 
 ``core_psi_wall = surface_mean_dc`` changes only the DC wall value of psi:
 
@@ -350,14 +597,33 @@ and zero AC core current.
 
 ``core_reynolds_ac = closed`` replaces each core Reynolds face current by its
 Z mean before current divergence, chi recovery, transport or work uses it.
-Its DC current is retained. With all three options enabled, chi AC uses zero
-normal current, including the cross-metric ``g13`` term. The FV inverse and its
-ghost values use the same Fourier boundary relation. This combined mode requires
-``chi_solver = fv`` even with the average-rate wall control.
+Its DC current is retained.
 
-The complete hybrid with zero-current control gives zero *summed* core work.
+Setting ``core_psi_wall = surface_mean_dc``,
+``core_diamagnetic_face = surface_mean`` and ``core_reynolds_ac = closed``
+together also imposes zero normal AC chi current, including the cross-metric
+``g13`` term. The FV inverse and its ghost values use the same Fourier boundary
+relation. These settings require ``chi_solver = fv`` even with the average-rate
+wall control.
+
+With these three settings and ``radial_boundary = no_slip_core_zero_current``,
+the *summed* work through the core boundary is zero.
 Individual chi and Reynolds DC powers can be nonzero and cancel. Particle-carried
 thermal and kinetic energy transport is a separate contribution to total power.
+
+The constraint applies to surface-integrated current and work. The
+surface-mean diamagnetic face current can vary with Y through the curvature,
+and DC polarisation current can balance it.
+Its particle fluxes are weighted by local species mass fractions; its transported
+energy is also weighted by local temperatures and parallel velocities.
+Zero integrated current therefore does not guarantee zero integrated particle
+flux or transported energy. No existing setting guarantees that all local core
+currents and total core energy flux vanish.
+
+Use ``balance_polarisation_drift_ion_energy_radial_polarisation_core`` to check
+the remaining total polarisation power through the core. It includes work and
+particle-carried energy; the ``wall_power_core_*`` work breakdown alone does not
+measure the complete core power balance.
 
 Additional scalars report ``ion_core_psi_surface_mean``,
 ``ion_core_psi_wall_dc_spread``, ``ion_core_pressure_mean_e``,
@@ -441,132 +707,193 @@ applied. The area is Z independent for supported modified boundaries. With
 ``target_face_diamagnetic_particles_<species>_{lower,upper}`` saves the
 particle flux used by the centered Y part of the production drift operator.
 
-Boundary comparison runs
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-The tools in ``examples/tokamak-3D/core-hybrid-diamagnetic`` prepare isolated
-runs and analyse native outputs. They use two reference cases: K excludes
-poloidal flows and L includes them. Each case's original input, production
-mesh and restart checkpoint must be supplied on the machine running the
-simulation. The scripts do not launch simulations during preparation.
-
-All experiments use adaptive recovery, ``no_slip_core_zero_current``, FV phi
-and chi inverses, and current/work diagnostics. The input deltas select:
-
-.. list-table:: Boundary comparisons
-   :header-rows: 1
-
-   * - ID
-     - Changes from the reference
-   * - E6
-     - Reference: all new boundary options retain their defaults.
-   * - E7
-     - Full hybrid core wall.
-   * - E8
-     - Closed diamagnetic target current.
-   * - E9
-     - Hybrid core wall and closed target current.
-   * - E9f
-     - E9 started from the original initial conditions.
-
-For example, prepare L restart runs at normalised time 8041, with 50 outputs
-spaced by 0.1:
-
-.. code-block:: console
-
-   python examples/tokamak-3D/core-hybrid-diamagnetic/prepare.py \
-     --case L --input /runs/L/BOUT.inp --restart /checkpoints/L-8041 \
-     --mesh /grids/tokamak.nc --exe build/hermes-3 \
-     --nproc 128 --output /runs/L/core-target-comparison
-   bash /runs/L/core-target-comparison/E6/run.sh
-
-Launch each generated ``run.sh`` through the site's usual allocation. Use
-``--launcher 'srun -n'`` or another MPI prefix if required. Preparation checks
-every restart rank, time and stored decomposition, and copies the checkpoint
-without repartitioning it. For K, change ``--case K`` and supply the checkpoint
-at 10901; the default continuation is 20 outputs spaced by 1. Override the
-checkpoint time with ``--restart-time`` when using an earlier checkpoint.
-
-For a fresh run, supply the **original initial-condition input**, select E9f,
-and choose a duration long enough to follow the thermal margin:
-
-.. code-block:: console
-
-   python examples/tokamak-3D/core-hybrid-diamagnetic/prepare.py \
-     --case L --input /runs/L-original/BOUT.inp --mesh /grids/tokamak.nc \
-     --exe build/hermes-3 --nproc 128 --nxpe 8 --experiments E9f \
-     --fresh-duration 10000 --fresh-output-step 10 \
-     --output /runs/L/fresh-comparison
-
-E9f does not copy or read restart files. Its default output spacing is 1 for K
-and 0.1 for L; ``--fresh-output-step`` can set a coarser cadence while locating
-onset. Once the minimum thermal margin becomes negative, retain the default
-cadence for subsequent comparisons. Roundup to a whole output interval may
-extend the requested duration slightly.
-
-Analyse the saved runs with xhermes on its ``total-energy`` branch:
-
-.. code-block:: console
-
-   python examples/tokamak-3D/core-hybrid-diamagnetic/analyse.py \
-     --run L:E6=/runs/L/core-target-comparison/E6 \
-     --run L:E7=/runs/L/core-target-comparison/E7 \
-     --run L:E8=/runs/L/core-target-comparison/E8 \
-     --run L:E9=/runs/L/core-target-comparison/E9 \
-     --output /runs/L/core-target-analysis
-
-Per-run CSVs report accepted-output ``H = Eion-K_parallel-K_perp`` minima,
-physical-array locations, negative volume fraction and integrated deficit;
-core work by channel and weight; surface-mean psi and wall K-perp share;
-open diamagnetic versus parallel target currents; target-cell minimum Te;
-area-weighted target saturation; recovery iterations and relaxation; and
-CVODE counter differences. Saturation uses the aligned midpoint potential
-against a constant sheath wall voltage (0 V by default); use
-``--wall-potential`` for a different constant bias.
-
-The first CVODE record is a placeholder. Differences involving it, negative
-counter resets and the first cost interval crossing a comparison-window edge
-are excluded. ``comparison.csv`` uses each case's common restart window;
-E9f is compared separately. ``full-run-summary.csv`` retains each complete
-available history. ``common-windows.json``, ``terminal-outcomes.json`` and
-``onset.json`` record comparison limits, failures found in terminal logs or
-completion against the manifest, and onset from accepted-output fields.
-Missing terminal evidence is reported explicitly. Analysis loads one output
-at a time to limit memory use on large native datasets.
-
 Options and outputs
 -------------------
 
-Ion-energy options include ``average_atomic_mass`` (2), ``density_floor``
+Other ion-energy options include ``average_atomic_mass`` (2), ``density_floor``
 (1e-7), ``viscosity`` (0 m²/s), ``poloidal_flows`` and ``phi_dissipation``
-(both false), ``phi_max_iterations`` (100), ``phi_atol`` (1 eV),
-``phi_rtol`` (1e-3), ``vort_atol`` (1e-10), and ``laplacian`` solver options.
-``external_heating`` is an expression in W/m³; ``source_only_in_core``
-restricts it to closed field lines, like electron pressure sources.
-``phi_solver`` selects ``spectral`` (default) or ``fv`` for the potential
-inverse used in pressure recovery. The example above selects FV for both
-the phi and chi inverses.
+(both false), ``phi_atol`` (1 eV), ``phi_rtol`` (1e-3), ``vort_atol`` (1e-10),
+and ``laplacian`` options. ``external_heating`` is an expression in W/m³;
+``source_only_in_core`` restricts it to closed field lines, like electron
+pressure sources. Potential-solver and refinement controls are described in
+:ref:`subsec-ion-energy-potential-solves`.
 
-Auxiliary options belong in ``[polarisation_drift]``:
-``polarisation_ac_boundary`` (``neumann`` or ``dirichlet``),
-``chi_solver`` (``spectral`` or ``fv``), ``polarisation_corrections``
-(default 10 for spectral, 0 for FV), and independent ``laplacian`` options.
-FV uses a direct finite-volume X-Z solve; spectral mode uses an approximate
-solve followed by FV defect corrections. Both start from zero interior chi
-on every RHS call. The remaining residual
-measures auxiliary approximation accuracy; it is not a global energy defect.
-Radial inverse flags and vorticity guards are controlled by the wall model;
-user overrides and DC-removal flags for chi are rejected.
+Default state outputs include Eion, Tion, Vort, phi and ion_chi. Recovery uses
+guesses saved at outputs and holds them fixed between outputs. Version-1 model
+tags identify the current wall/transport convention. With ``diagnose = true``,
+saved fields include ion_KE_parallel, ion_KE_perp, ion_pressure_potential,
+current and flux divergences, RHS rates, viscous heating and wall work.
+``ion_chi`` and ``ddt(Phi)`` save the same approximate auxiliary potential,
+rather than the exact time derivative of phi+psi.
 
-Default state outputs include Eion, Tion, Vort, phi and ion_chi. Recovery
-uses guesses saved at outputs and holds them fixed between outputs.
-Version-1 model tags identify the current wall/transport convention.
-With ``diagnose = true``, saved fields include ion_KE_parallel, ion_KE_perp,
-ion_pressure_potential, current and flux divergences, RHS rates, viscous
-heating and wall work. ``ion_chi`` and ``ddt(Phi)`` are the same approximate
-auxiliary potential in V/s, rather than an exact derivative of phi+psi.
-Saved X-Z polarisation faces are area-integrated currents; their attributes
-describe face indexing. They exclude optional X-Y transport.
+.. _subsec-ion-energy-solver-diagnostics:
+
+Solver and thermal-margin diagnostics
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``ion_phi_iterations`` and ``ion_chi_iterations`` record the last recovery and
+chi solve. ``ion_phi_iterations_max`` and, for spectral chi,
+``ion_chi_iterations_max`` record maxima over RHS calls since output.
+The corresponding ``ion_phi_cap_hits``, ``ion_chi_cap_hits``,
+``ion_phi_rhs_fails`` and ``ion_chi_rhs_fails`` count accepted caps and
+recoverable failures over that interval. These counters reset at output.
+``ion_phi_cap_error_max`` is the worst normalized recovery cap error.
+``ion_chi_residual`` is the last absolute FV residual in simulation units;
+``ion_chi_residual_max`` is its largest value since output.
+
+The unfloored thermal margin is ``H = Eion - Kparallel - Kperp``.
+``ion_thermal_margin_min`` records its minimum over physical cells and recovery
+calls since output. ``ion_thermal_margin_min_x``, ``_y`` and ``_z`` identify the
+cell using the mesh's global indices, including boundary cells in the indexing.
+Equal minima select the lowest MPI rank.
+``ion_thermal_negative_volume_fraction`` records the largest negative-H volume
+fraction over that interval. ``ion_thermal_deficit`` records the largest volume
+integral of ``max(-H,0)``; it is energy in J after conversion, not a source rate,
+and is excluded from the balance ledgers. These diagnostics reset at output
+and never modify the RHS.
+
+With ``diagnose = true``, ``ion_thermal_margin`` and ``ion_auxiliary_residual``
+save the last recovery H and chi residual fields. Interval extrema can include
+intermediate or rejected RHS states. Use the accepted-output fields, or
+``Eion - ion_KE_parallel - ion_KE_perp``, when measuring the accepted state.
+
+.. _subsec-ion-energy-source-diagnostics:
+
+Component source attribution
+----------------------------
+
+Enable attribution of ion density, momentum and thermal-energy sources with
+``[hermes] diagnose_component_sources = true`` (default false). For a diagnostic
+window, also enable the equation and momentum outputs needed for a full budget:
+
+.. code-block:: ini
+
+   [hermes]
+   diagnose_component_sources = true
+
+   [evolve_vorticity_ion_energy]
+   diagnose = true
+
+   [polarisation_drift]
+   diagnose = true
+
+   [d+]
+   diagnose = true # Repeat for each ion species.
+
+   [e]
+   diagnose = true
+
+The scheduler records each component's changes to ion ``density_source``,
+``momentum_source`` and thermal ``energy_source`` immediately before and after
+its transform. This attributes additive and replacing writes correctly. Values
+present before the first component belong to ``initial_state``. Attribution
+does not alter sources or time derivatives. Extra full-field storage and copying
+occur only when enabled. This option covers declared ions, excluding electrons.
+
+For component C and ion S, ``component_source_C_S_<quantity>`` outputs are:
+
+.. list-table:: Component source increments
+   :header-rows: 1
+
+   * - Quantity
+     - Meaning
+     - SI units after conversion
+   * - ``density``
+     - Particle source increment :math:`S_n`.
+     - m\ :sup:`-3` s\ :sup:`-1`
+   * - ``momentum``
+     - Parallel momentum source increment :math:`F`.
+     - kg m\ :sup:`-2` s\ :sup:`-2`
+   * - ``thermal_energy``
+     - Thermal-energy source increment :math:`Q`.
+     - W m\ :sup:`-3`
+   * - ``momentum_work``
+     - :math:`V_\parallel F`, using completed velocity.
+     - W m\ :sup:`-3`
+   * - ``density_kinetic_work``
+     - :math:`-\tfrac12 A V_\parallel^2 S_n`.
+     - W m\ :sup:`-3`
+
+C is the component type when the instance has the same name, otherwise
+``<type>_<instance>``. For example, friction uses ``braginskii_friction`` and
+an ion momentum component uses ``evolve_momentum_d+``. Transform source increments
+are recorded; intrinsic derivative terms calculated in ``finally()`` have
+separate outputs.
+
+``Eion_source_C`` sums the component's ion energy contributions
+:math:`Q_C+V_\parallel F_C-\tfrac12 A V_\parallel^2 S_{n,C}` over species,
+using completed, boundary-conditioned velocities. Conservative polarisation
+already carries parallel kinetic energy in its flux. The separate
+``Eion_source_polarisation_conversion_correction`` removes that source
+conversion. Sum all ``Eion_source_*`` channels, including the correction and
+``initial_state``, to recover ``Eion_src`` to roundoff.
+
+For each diagnosed momentum species S, ``momentum_<term>_S`` saves signed force
+density and ``momentum_work_<term>_S`` saves completed velocity times that force.
+Terms are ``exb``, ``electric``, ``parallel_advection``, ``pressure``, ``sources``
+and ``other``. Their force-density sum is ``ddt(NVS)``; ``other`` contains
+remaining numerical, electromagnetic and derivative-scaling contributions.
+``sources`` is the aggregate external source; component increments are separate.
+Parallel momentum is signed, so its E×B advection allows negative reconstructed
+face values.
+
+.. _subsec-ion-energy-local-budgets:
+
+Local energy budgets
+~~~~~~~~~~~~~~~~~~~~
+
+The diagnosed ion energy rate is
+
+.. code-block:: text
+
+   ddt(Eion) = ion_external_heating + Eion_src
+               - DivEExB - DivEelectric - DivEparallel
+               - DivEpol_work - DivEpol_transport
+               - phi_Div_Je - electron_viscous_heating
+
+The divergence outputs, ``ion_external_heating``, ``Eion_src``, ``phi_Div_Je``
+and viscous heating fields supply this budget. The work/transport decomposition
+is defined in :ref:`subsec-ion-energy-polarisation-transport`; do not add psi
+work a second time. Use Eion and the saved kinetic-energy fields to evaluate
+the thermal margin described in :ref:`subsec-ion-energy-solver-diagnostics`.
+
+For a local parallel thermal-energy budget, reconstruct the particle rate from
+the area-integrated ``pf<species>_tot_ylow`` flux, for example ``pfd+_tot_ylow``:
+
+.. code-block:: text
+
+   SN_parallel = -(flow[y+1] - flow[y]) / (J*dx*dy*dz)
+   dKparallel_dt = momentum_work_parallel_advection_d+
+                   - 1/2*A*V^2*SN_parallel
+
+Include ``momentum_work_pressure_d+`` in this kinetic rate when comparing it
+with ``-DivEparallel``. Subtracting the parallel kinetic rate from the total
+parallel energy rate gives its contribution to recovered thermal energy.
+This includes numerical particle, momentum and energy fluxes; a conservative
+total-energy flux need not preserve positive thermal energy. Other transport
+and current work also enter the full thermal budget.
+
+On a shifted mesh, take the face difference in field-aligned coordinates and
+transform the rate back, or map the upper face into the cell's field-line frame.
+Subtracting unaligned neighbor faces at the same stored Z index is valid only
+for the Z integral or a Z-uniform state.
+
+Force work must be combined with particle kinetic conversion and energy fluxes.
+Pressure-force work is paired with enthalpy transport. Electric work enters
+through ion electrical transport and electron current work, together with the
+perpendicular exchange. Adding another velocity-times-force energy source for
+those terms would count work twice. For friction or particle exchange, thermal
+source plus the momentum-work and density-kinetic-work terms gives the
+component's total ion energy contribution.
+
+Apply each output's ``conversion`` metadata before comparing SI budgets.
+Volume-weighted Z-line integrals are local diagnostics; rank-zero fields alone
+are not full-domain integrals. RHS rate fields describe the latest evaluation,
+so closely spaced outputs are needed to compare their time integral with the
+evolved energy. The ``balance_*`` scalars described below already include MPI
+reductions over the simulated domain.
+
+.. _subsec-ion-energy-balances:
 
 Power and particle balances
 ---------------------------
@@ -598,14 +925,20 @@ power imbalance. Enable electron parallel numerical viscous heating for
 a consistent total-energy budget; ion kinetic dissipation is recovered as
 heat through Eion.
 
-Total radial power is already saved in the scalar
-``balance_polarisation_drift_ion_energy_radial_polarisation_{core,pf,outer}``
-ledgers, alongside the existing source, transport, sheath and electron energy
-ledgers. These totals include boundary work and transported energy. They remain
-available with ``diagnose = false``; no separate wall-channel suite is required.
-Apply each field's ``conversion`` attribute when reading normalised outputs.
-Use multiple outputs to estimate the energy-content rate with differences;
-instantaneous saved RHS rates require ``diagnose = true``.
+Radial energy and species particle losses are saved as
+``balance_polarisation_drift_<quantity>_radial_polarisation_<region>``, with
+``quantity = ion_energy`` or ``particles_<species>`` and
+``region = core``, ``pf`` or ``outer``. Inner-X faces are core where their
+field line is periodic in Y, and PF otherwise. Positive values denote outward
+losses. All three region entries are present, including zeros for absent walls.
+Energy entries include boundary work and transported energy. They remain
+available with ``diagnose = false``, alongside source, transport, sheath and
+electron energy ledgers; no separate wall-channel suite is required.
+
+Apply each field's ``conversion`` attribute when reading normalized outputs.
+Use output differences for energy-content rates; instantaneous saved RHS rates
+require ``diagnose = true``. Rate fields are local until volume-integrated;
+the scalar ledgers are already MPI reductions over the simulated domain.
 
 Analysis tools must recognise the ``core``, ``pf``, ``outer`` radial ledger names.
 For tools that report a single inner-wall term, sum ``core + pf``. This is a
