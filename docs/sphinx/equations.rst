@@ -276,8 +276,8 @@ be fixed by specifying `conduction_temperature` and
 `conduction_density`.
 
 Note: For hydrogenic plasmas this produces very similar parallel electron
-heat conduction as the `evolve_pressure` term with electron-electron collisions
-disabled.
+heat conduction to `braginskii_conduction`, which uses the same coefficient (3.16)
+and electron-ion collision time.
 
 .. doxygenstruct:: SimpleConduction
    :members:
@@ -303,18 +303,17 @@ The conduction term is
 The choice of collision frequency used for conduction is set by the
 flag `conduction_collisions_mode`: `multispecies` uses all available
 collision frequencies involving the chosen species, while `braginskii`
-uses only self-collisions. For electrons, `multispecies` leaves out the
+uses only self-collisions for ions. Electrons never use the
 electron-electron rate: Braginskii's coefficient (3.16 for :math:`Z=1`)
 is defined with the electron-ion collision time and already contains
-the effect of electron-electron collisions, so `multispecies` uses 3.16
-with the sum of all other electron collision frequencies, and
-`braginskii` uses :math:`3.16/\sqrt{2}` with the electron-electron
-rate (Hermes-3's :math:`\nu_{ee}` is :math:`\nu_{ei}/\sqrt{2}` for a
-singly charged ion). For a single, singly charged ion species the two
-modes therefore give the same electron conductivity, up to the
-slightly different Coulomb logarithms of the two rates. The default
-is `multispecies` and it is recommended for use if solving more than
-one ion.
+the effect of electron-electron collisions, so
+:math:`\kappa_{e||} = 3.16 P_e / (m_e \nu_e)`, where `braginskii` mode
+takes :math:`\nu_e` as the sum of the electron-ion collision
+frequencies and `multispecies` adds the other electron collisions
+(e.g. electron-neutral). For a single, singly charged ion species
+without electron-neutral collisions the two modes therefore give the
+same electron conductivity. The default is `multispecies` and it is
+recommended for use if solving more than one ion.
 
 Two flux limiters are available. The free-streaming limiter, enabled by
 setting `kappa_limit_alpha`, limits the heat flux to a fraction

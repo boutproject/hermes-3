@@ -56,7 +56,8 @@ a way to account for multiple ion species.
 Note that any of the collisions can be disabled (see next section).
 
 For code comparison purposes, it can be useful to reproduce exact Braginskii
-closure, e.g. featuring only self-collisions for conduction and viscosity.
+closure, e.g. featuring only self-collisions for conduction and viscosity
+(electron-ion collisions for electron conduction).
 This is enabled by changing the mode to ``braginskii``. Note that this will be invalid
 for simulations with multiple ion species.
 
