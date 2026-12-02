@@ -4,6 +4,10 @@
 
 #include "component.hxx"
 
+#include <bout/invert_pardiv.hxx>
+
+#include <memory>
+
 /// Evolve parallel momentum
 struct EvolveMomentum : public NamedComponent<EvolveMomentum> {
   EvolveMomentum(std::string name, Options& options, Solver* solver);
@@ -24,6 +28,13 @@ struct EvolveMomentum : public NamedComponent<EvolveMomentum> {
   void finally(const Options& state) override;
 
   void outputVars(Options& state) override;
+
+  /// Parallel viscosity preconditioner, used when braginskii_ion_viscosity or
+  /// braginskii_electron_viscosity sets `precondition` for this species, which then
+  /// set species:<name>:eta_par in the state. Inverts the viscous force linearised at
+  /// frozen eta and density, with the sheath-face closure at the targets
+  /// (species:<name>:sheath_velocity_closure if set by sheath_boundary).
+  void precon(const Options& state, BoutReal gamma) override;
 
   static constexpr auto type = "evolve_momentum";
 
@@ -50,7 +61,12 @@ private:
 
   bool diagnose;                   ///< Output additional diagnostics?
   bool fix_momentum_boundary_flux; ///< Fix momentum flux to boundary condition?
-  Field3D flow_xlow, flow_ylow;    ///< Momentum flow diagnostics
+
+  std::unique_ptr<InvertParDiv> viscosity_inverse;
+
+  /// Specific target guard cell closure for the viscosity preconditioner (if used)
+  Field3D sheathClosure(const Options& species, const Field3D& V) const;
+  Field3D flow_xlow, flow_ylow; ///< Momentum flow diagnostics
 
   /// This takes as inputs
   /// - species
