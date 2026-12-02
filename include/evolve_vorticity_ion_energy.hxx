@@ -179,6 +179,8 @@ struct EvolveVorticityIonEnergy : public NamedComponent<EvolveVorticityIonEnergy
   ///   - phi_rtol             Recovery relative tolerance, default 1e-3
   ///   - vort_atol            Normalised vorticity residual tolerance, default 1e-10
   ///   - phi_reset_initial_guess  Use the same starting guess each time?
+  ///   - phi_relaxation       adaptive (default) or none wall pressure update
+  ///   - phi_relaxation_min   Minimum adaptive factor, default 0.2
   ///   - laplacian            Approximate potential inverse options
   /// Auxiliary boundary, correction count and inverse options belong to drift.
   ///
@@ -260,6 +262,10 @@ private:
   BoutReal vort_atol;     ///< Absolute tolerance on forward vorticity residual
   BoutReal phi_accept_factor;
   bool phi_reset_initial_guess; ///< Reset the initial guess each time?
+  bool phi_relaxation_adaptive{false};
+  BoutReal phi_relaxation_min{0.2};
+  BoutReal phi_relaxation_alpha{1.0}, phi_relaxation_lambda{0.0};
+  BoutReal phi_relaxation_alpha_min{1.0};
 
   VectorMetric Curlb_B; // Curvature vector Curl(b/B)
 

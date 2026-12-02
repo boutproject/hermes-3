@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Recovery and core-wall properties from saved hermes-3 outputs."""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import xhermes
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ion_energy_test import launch, parser
+
+HERE = Path(__file__).resolve().parent
+args = parser(__doc__).parse_args()
+template = HERE.parent / "fv-ion-energy/data/BOUT.inp"
+
+
+def run(label, nxpe=1, *, diagnose=False, overrides=()):
+    settings = [
+        f"NXPE={nxpe}",
+        "mesh:ny=32",
+        "mesh:ixseps1=10",
+        "mesh:ixseps2=10",
+        "mesh:jyseps1_1=7",
+        "mesh:jyseps2_1=15",
+        "mesh:jyseps1_2=15",
+        "mesh:jyseps2_2=23",
+        "mesh:ny_inner=16",
+        "solver:nout=2",
+        "solver:output_step=1e-5",
+        "Eion:function=1.8+0.01*cos(z)+0.001*cos(y)",
+        "Vort:function=0.001*sin(z)*sin(pi*x)^2+0.00001*cos(y)*x",
+        "evolve_vorticity_ion_energy:phi_solver=fv",
+        "polarisation_drift:chi_solver=fv",
+        "polarisation_drift:polarisation_density_threshold=0",
+        f"evolve_vorticity_ion_energy:diagnose={str(diagnose).lower()}",
+        f"polarisation_drift:diagnose={str(diagnose).lower()}",
+        f"e:diagnose={str(diagnose).lower()}",
+        f"d+:diagnose={str(diagnose).lower()}",
+        f"impurity:diagnose={str(diagnose).lower()}",
+        *overrides,
+    ]
+    merged = {item.split("=", 1)[0]: item for item in settings}
+    path = launch(args, label, template, tuple(merged.values()), nproc=4 * nxpe)
+    with xhermes.open(
+        path, unnormalise=False, keep_xboundaries=True, keep_yboundaries=False
+    ) as data:
+        ds = data.load(scheduler="synchronous")
+    for name in ("phi", "Tion", "Eion", "Vort", "ion_thermal_deficit"):
+        assert np.isfinite(ds[name]).all(), (label, name)
+    assert int(ds.ion_phi_cap_hits.max()) == 0, label
+    assert int(ds.ion_phi_rhs_fails.max()) == 0, label
+    assert int(ds.ion_chi_rhs_fails.max()) == 0, label
+    return ds, path
+
+
+recovery = (
+    "mesh:Lrad=0.0039",
+    "Vort:function=0.9",
+    "Eion:function=20+0.01*cos(z)+0.001*cos(y)",
+    "solver:output_step=1e-7",
+    "evolve_vorticity_ion_energy:phi_max_iterations=2000",
+    "evolve_vorticity_ion_energy:phi_reset_initial_guess=true",
+)
+unrelaxed, _ = run(
+    "recovery-none",
+    diagnose=True,
+    overrides=(*recovery, "evolve_vorticity_ion_energy:phi_relaxation=none"),
+)
+adaptive, _ = run(
+    "recovery-adaptive",
+    diagnose=True,
+    overrides=(*recovery, "evolve_vorticity_ion_energy:phi_relaxation=adaptive"),
+)
+default, _ = run("recovery-default", diagnose=True, overrides=recovery)
+distributed, _ = run("recovery-distributed", nxpe=2, diagnose=True, overrides=recovery)
+for name in ("phi", "ion_pressure_potential", "Tion", "Eion", "Vort"):
+    np.testing.assert_array_equal(default[name], adaptive[name])
+    np.testing.assert_allclose(default[name], distributed[name], rtol=0, atol=1e-9)
+    np.testing.assert_allclose(
+        unrelaxed[name].isel(t=0), adaptive[name].isel(t=0), rtol=0, atol=1e-9
+    )
+assert int(adaptive.ion_phi_iterations.isel(t=-1)) < int(
+    unrelaxed.ion_phi_iterations.isel(t=-1)
+)
+print("Recovery fixed point, default and decomposition checks passed")

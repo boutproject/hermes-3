@@ -70,3 +70,57 @@ private:
     return values;
   }
 };
+
+/// Recovery convergence and pressure-defect moments share one lagged wait.
+/// Requests own stable send buffers and are drained at every exit.
+class LaggedPressureRecovery {
+public:
+  LaggedPressureRecovery() = default;
+  LaggedPressureRecovery(const LaggedPressureRecovery&) = delete;
+  LaggedPressureRecovery& operator=(const LaggedPressureRecovery&) = delete;
+  ~LaggedPressureRecovery() { wait(); }
+  void wait() {
+    if (requests[0] != MPI_REQUEST_NULL || requests[1] != MPI_REQUEST_NULL) {
+      MPI_Waitall(2, requests.data(), MPI_STATUSES_IGNORE);
+    }
+  }
+  std::array<BoutReal, 2> previousMoments() {
+    wait();
+    return global_moments;
+  }
+  bool previousConverged() {
+    wait();
+    return have_previous && LaggedMax<4>::maximum(global_errors) <= 1;
+  }
+  void start(const std::array<BoutReal, 4>& errors,
+             const std::array<BoutReal, 2>& moments) {
+    send_errors = errors;
+    for (auto& error : send_errors) {
+      if (!std::isfinite(error)) {
+        error = std::numeric_limits<BoutReal>::infinity();
+      }
+    }
+    send_moments = moments;
+    MPI_Iallreduce(send_errors.data(), global_errors.data(), 4, MPI_DOUBLE, MPI_MAX,
+                   BoutComm::get(), &requests[0]);
+    MPI_Iallreduce(send_moments.data(), global_moments.data(), 2, MPI_DOUBLE, MPI_SUM,
+                   BoutComm::get(), &requests[1]);
+    have_previous = true;
+  }
+  std::array<BoutReal, 4> reduceCurrent(std::array<BoutReal, 4> errors) {
+    wait();
+    for (auto& error : errors) {
+      if (!std::isfinite(error)) {
+        error = std::numeric_limits<BoutReal>::infinity();
+      }
+    }
+    MPI_Allreduce(MPI_IN_PLACE, errors.data(), 4, MPI_DOUBLE, MPI_MAX, BoutComm::get());
+    return errors;
+  }
+
+private:
+  bool have_previous{false};
+  std::array<MPI_Request, 2> requests{MPI_REQUEST_NULL, MPI_REQUEST_NULL};
+  std::array<BoutReal, 4> send_errors{}, global_errors{};
+  std::array<BoutReal, 2> send_moments{}, global_moments{};
+};
