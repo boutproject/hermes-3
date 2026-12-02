@@ -37,6 +37,8 @@ DiamagneticDrift::DiamagneticDrift(std::string name, Options& alloptions,
   // Get options for this component
   component_name = name;
   auto& options = alloptions[name];
+  diagnose =
+      options["diagnose"].doc("Save target particle face fluxes?").withDefault(false);
 
   if (options.isSet("diamag_form")) {
     throw BoutException(
@@ -182,7 +184,8 @@ DiamagneticDrift::DiamagneticDrift(std::string name, Options& alloptions,
 
 Field3D DiamagneticDrift::calculateDivergenceForm(const Field3D& quantity,
                                                   const Field3D& temperature,
-                                                  BoutReal charge, BoutReal factor) {
+                                                  BoutReal charge, BoutReal factor,
+                                                  std::array<Field3D, 2>* targets) {
   if (fabs(charge) < 1e-5) {
     throw BoutException(
         "DiamagneticDrift::calculateDivergenceForm requires a non-zero charge");
@@ -205,6 +208,34 @@ Field3D DiamagneticDrift::calculateDivergenceForm(const Field3D& quantity,
   // Include x and y guards: vD is also used at the radial faces.
   const Field3D sheath_temperature = fromFieldAligned(temperature_al, "RGN_ALL");
   const Vector3D vD = (sheath_temperature / charge) * Curlb_B;
+  if (targets != nullptr) {
+    // The production Div_f_v Y flux uses centered n and v, and averaged J.
+    const auto density = toFieldAligned(quantity, "RGN_NOX");
+    const auto velocity = toFieldAligned(vD.y, "RGN_NOX");
+    const auto* coord = quantity.getCoordinates();
+    for (size_t side = 0; side < 2; ++side) {
+      const bool lower = side == 0;
+      const int cell = lower ? mesh->ystart : mesh->yend;
+      const int guard = cell + (lower ? -1 : 1);
+      auto& flux = (*targets)[side];
+      flux = zeroFrom(density);
+      auto range = lower ? mesh->iterateBndryLowerY() : mesh->iterateBndryUpperY();
+      for (; !range.isDone(); ++range) {
+        const int x = *range;
+        if (x < mesh->xstart || x > mesh->xend) {
+          continue;
+        }
+        for (int z = 0; z < mesh->LocalNz; ++z) {
+          flux(x, cell, z) = (lower ? -1 : 1) * 0.125
+                             * (density(x, cell, z) + density(x, guard, z))
+                             * (velocity(x, cell, z) + velocity(x, guard, z))
+                             * (coord->J()(x, cell, z) + coord->J()(x, guard, z))
+                             * coord->dx()(x, cell, z) * coord->dz()(x, cell, z);
+        }
+      }
+      flux = fromFieldAligned(flux, "RGN_ALL");
+    }
+  }
   return factor * FV::Div_f_v(quantity, vD, radial_boundary == DiamagneticBoundary::open);
 }
 
@@ -322,6 +353,7 @@ void DiamagneticDrift::setCoreAverage(Field3D& f, BoutReal global_sum) const {
 
 void DiamagneticDrift::transform_impl(GuardedOptions& state) {
   balance.clear();
+  target_particle_flux.clear();
   struct Source {
     GuardedOptions output;
     Field3D sink;
@@ -353,7 +385,10 @@ void DiamagneticDrift::transform_impl(GuardedOptions& state) {
       Field3D sink;
       switch (form) {
       case DiamagneticForm::divergence:
-        sink = calculateDivergenceForm(quantity, temperature, charge, factor);
+        sink = calculateDivergenceForm(quantity, temperature, charge, factor,
+                                       diagnose && std::string{input} == "density"
+                                           ? &target_particle_flux[kv.first]
+                                           : nullptr);
         break;
       case DiamagneticForm::gradient:
         sink = calculateGradientForm(quantity, temperature, charge, factor);
@@ -394,5 +429,25 @@ void DiamagneticDrift::transform_impl(GuardedOptions& state) {
                   DomainBalance::integral(source.sink));
     }
     subtract(sources[i].output.getWritable(), sources[i].sink);
+  }
+}
+
+void DiamagneticDrift::outputVars(Options& state) {
+  balance.output(state, component_name);
+  const BoutReal conversion = get<BoutReal>(state["Nnorm"])
+                              * get<BoutReal>(state["Omega_ci"])
+                              * pow(get<BoutReal>(state["rho_s0"]), 3);
+  for (const auto& [species, sides] : target_particle_flux) {
+    for (size_t side = 0; side < 2; ++side) {
+      set_with_attrs(
+          state["target_face_diamagnetic_particles_" + species
+                + (side == 0 ? "_lower" : "_upper")],
+          sides[side],
+          {{"time_dimension", "t"},
+           {"units", "s^-1"},
+           {"conversion", conversion},
+           {"description",
+            "Outward diamagnetic target particle flux; adjacent physical cell"}});
+    }
   }
 }

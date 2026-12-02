@@ -264,6 +264,7 @@ private:
   bout::ion_energy::CorePsiWall core_psi_wall;
   bout::ion_energy::CoreDiamagneticFace core_diamagnetic_face;
   bout::ion_energy::CoreReynoldsAC core_reynolds_ac;
+  bool close_diamagnetic_targets{false};
   BoutReal core_area{0.0};
   std::array<BoutReal, 2> core_pressure_means{};
   void initialiseCoreGeometry();
@@ -271,6 +272,9 @@ private:
   void applyPsiBoundary();
   void updateCorePressureMeans(const Field3D& electron_pressure);
   void outputCoreHybridState(Options& output) const;
+  void updateTargetCurrent(const Options& state);
+  void outputTargetCurrent(Options& output) const;
+  std::array<Field3D, 2> target_parallel_current, target_area, target_phi;
   std::array<std::unique_ptr<bout::ion_energy::DiamagneticBoundary>, 2>
       diamagnetic_boundaries;
   Field3D diamagnetic_phi, diamagnetic_psi;

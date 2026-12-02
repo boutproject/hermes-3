@@ -819,6 +819,13 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
   core_reynolds_ac = options["core_reynolds_ac"]
                          .doc("Core Reynolds AC current: open or closed")
                          .withDefault(bout::ion_energy::CoreReynoldsAC::open);
+  const auto target_current = options["diamagnetic_target_current"]
+                                  .doc("Diamagnetic target current: open or closed")
+                                  .withDefault(std::string{"open"});
+  if (target_current != "open" && target_current != "closed") {
+    throw BoutException("diamagnetic_target_current must be open or closed");
+  }
+  close_diamagnetic_targets = target_current == "closed";
   const bool hybrid_option =
       core_psi_wall != bout::ion_energy::CorePsiWall::neumann
       || core_diamagnetic_face != bout::ion_energy::CoreDiamagneticFace::open
@@ -1406,9 +1413,9 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
   const bool averaged_face =
       core_diamagnetic_face == bout::ion_energy::CoreDiamagneticFace::surface_mean;
   diamagnetic_boundaries[0] = std::make_unique<bout::ion_energy::DiamagneticBoundary>(
-      Jdia_e, Curlb_B, averaged_face, core_pressure_means[0]);
+      Jdia_e, Curlb_B, averaged_face, core_pressure_means[0], close_diamagnetic_targets);
   diamagnetic_boundaries[1] = std::make_unique<bout::ion_energy::DiamagneticBoundary>(
-      Jdia_i, Curlb_B, averaged_face, core_pressure_means[1]);
+      Jdia_i, Curlb_B, averaged_face, core_pressure_means[1], close_diamagnetic_targets);
   DivJdia = diamagnetic_boundaries[1]->correctDivergence(
       diamagnetic_boundaries[0]->correctDivergence(Div(Jdia_e + Jdia_i)));
   // Div(Vector3D) uses centred differences of J times contravariant current.
@@ -1540,6 +1547,7 @@ void EvolveVorticityIonEnergy::finally(const Options& state) {
     }
   });
   mesh->communicate(Jpar_e, Jpar_i);
+  updateTargetCurrent(state);
   DivEelectric = DivEdiamagnetic + Div_par(phi * Jpar_i);
   phi_Div_Je = phi_Div_Jdia_e + phi * Div_par(Jpar_e);
 
@@ -1671,6 +1679,7 @@ void EvolveVorticityIonEnergy::calculateViscosity() {
 void EvolveVorticityIonEnergy::outputVars(Options& state) {
   outputCoreWallState(state);
   outputCoreHybridState(state);
+  outputTargetCurrent(state);
   for (const auto& [name, value] :
        {std::pair{"ion_phi_relaxation_alpha", phi_relaxation_alpha},
         std::pair{"ion_phi_relaxation_lambda", phi_relaxation_lambda},
@@ -2017,7 +2026,8 @@ void EvolveVorticityIonEnergy::validateDiamagneticBoundaryGeometry() const {
 void EvolveVorticityIonEnergy::initialiseCoreGeometry() {
   if (core_psi_wall != bout::ion_energy::CorePsiWall::neumann
       || core_diamagnetic_face != bout::ion_energy::CoreDiamagneticFace::open
-      || core_reynolds_ac != bout::ion_energy::CoreReynoldsAC::open) {
+      || core_reynolds_ac != bout::ion_energy::CoreReynoldsAC::open
+      || close_diamagnetic_targets) {
     validateDiamagneticBoundaryGeometry();
   }
   std::array<BoutReal, 3> geometry{};
@@ -2188,6 +2198,142 @@ void EvolveVorticityIonEnergy::outputCoreHybridState(Options& output) const {
              {"conversion", Pnorm * volume * get<BoutReal>(output["Omega_ci"])},
              {"source", "ion_energy"}});
       }
+    }
+  }
+}
+
+void EvolveVorticityIonEnergy::updateTargetCurrent(const Options& state) {
+  const auto* coord = phi.getCoordinates();
+  const auto face_phi = toFieldAligned(get<Field3D>(state["fields"]["phi"]), "RGN_NOX");
+  for (size_t side = 0; side < 2; ++side) {
+    const bool lower = side == 0;
+    const int cell = lower ? mesh->ystart : mesh->yend;
+    const int guard = cell + (lower ? -1 : 1);
+    target_parallel_current[side] = zeroFrom(phi);
+    target_parallel_current[side].setDirectionY(YDirectionType::Aligned);
+    target_area[side] = zeroFrom(phi);
+    target_phi[side] = zeroFrom(phi);
+    target_phi[side].setDirectionY(YDirectionType::Aligned);
+    auto range = lower ? mesh->iterateBndryLowerY() : mesh->iterateBndryUpperY();
+    for (; !range.isDone(); ++range) {
+      const int x = *range;
+      if (x < mesh->xstart || x > mesh->xend) {
+        continue;
+      }
+      for (int z = 0; z < mesh->LocalNz; ++z) {
+        target_area[side](x, cell, z) =
+            (coord->J()(x, cell, z) + coord->J()(x, guard, z))
+            / (sqrt(coord->g_22()(x, cell, z)) + sqrt(coord->g_22()(x, guard, z))) * 0.5
+            * (coord->dx()(x, cell, z) + coord->dx()(x, guard, z)) * 0.5
+            * (coord->dz()(x, cell, z) + coord->dz()(x, guard, z));
+        target_phi[side](x, cell, z) =
+            0.5 * (face_phi(x, cell, z) + face_phi(x, guard, z));
+      }
+    }
+  }
+  // Midpoints of completed density and velocity match the sheath's face states;
+  // momentum averages can differ from their product and may be stale here.
+  for (const auto& [name, species] : state["species"].getChildren()) {
+    if (!species.isSet("charge") || !species.isSet("density")
+        || !species.isSet("velocity")) {
+      continue;
+    }
+    const BoutReal charge = get<BoutReal>(species["charge"]);
+    if (charge == 0) {
+      continue;
+    }
+    const auto density = toFieldAligned(get<Field3D>(species["density"]), "RGN_NOX");
+    const auto velocity = toFieldAligned(get<Field3D>(species["velocity"]), "RGN_NOX");
+    for (size_t side = 0; side < 2; ++side) {
+      const bool lower = side == 0;
+      const int cell = lower ? mesh->ystart : mesh->yend;
+      const int guard = cell + (lower ? -1 : 1);
+      auto range = lower ? mesh->iterateBndryLowerY() : mesh->iterateBndryUpperY();
+      for (; !range.isDone(); ++range) {
+        const int x = *range;
+        if (x < mesh->xstart || x > mesh->xend) {
+          continue;
+        }
+        for (int z = 0; z < mesh->LocalNz; ++z) {
+          target_parallel_current[side](x, cell, z) +=
+              (lower ? -1 : 1) * charge * target_area[side](x, cell, z) * 0.25
+              * (density(x, cell, z) + density(x, guard, z))
+              * (velocity(x, cell, z) + velocity(x, guard, z));
+        }
+      }
+    }
+  }
+  for (size_t side = 0; side < 2; ++side) {
+    target_parallel_current[side] =
+        fromFieldAligned(target_parallel_current[side], "RGN_ALL");
+  }
+}
+
+void EvolveVorticityIonEnergy::outputTargetCurrent(Options& output) const {
+  if (!have_solution || !target_parallel_current[0].isAllocated()) {
+    return;
+  }
+  const BoutReal current_unit = SI::qe * get<BoutReal>(output["Nnorm"])
+                                * get<BoutReal>(output["Omega_ci"])
+                                * pow(get<BoutReal>(output["rho_s0"]), 3);
+  constexpr std::array<const char*, 4> labels{"lower_y", "upper_y", "lower_y_inner",
+                                              "upper_y_inner"};
+  constexpr std::array<const char*, 3> channels{"diamagnetic_open",
+                                                "diamagnetic_effective", "parallel"};
+  std::array<BoutReal, 12> totals{};
+  for (size_t side = 0; side < 2; ++side) {
+    const bool lower = side == 0;
+    const std::string suffix = lower ? "lower" : "upper";
+    const auto label = DomainBalance::target(mesh, lower);
+    const size_t target = static_cast<size_t>(
+        std::find(labels.begin(), labels.end(), label) - labels.begin());
+    const std::array<Field3D, 3> currents{
+        diamagnetic_boundaries[0]->targetFlux(lower, true)
+            + diamagnetic_boundaries[1]->targetFlux(lower, true),
+        diamagnetic_boundaries[0]->targetFlux(lower, false)
+            + diamagnetic_boundaries[1]->targetFlux(lower, false),
+        target_parallel_current[side]};
+    for (size_t channel = 0; channel < channels.size(); ++channel) {
+      // These fields contain area-integrated face currents, not volume densities.
+      for (const auto& i : currents[channel].getRegion("RGN_NOBNDRY")) {
+        totals[4 * channel + target] += currents[channel][i];
+      }
+      if (diagnose) {
+        set_with_attrs(
+            output["target_face_" + std::string{channels[channel]} + "_" + suffix],
+            currents[channel],
+            {{"time_dimension", "t"},
+             {"units", "A"},
+             {"conversion", current_unit},
+             {"description",
+              "Outward target current; adjacent physical cell in mesh coordinates"}});
+      }
+    }
+    if (diagnose) {
+      set_with_attrs(output["target_face_area_" + suffix], target_area[side],
+                     {{"time_dimension", "t"},
+                      {"units", "m^2"},
+                      {"conversion", SQ(get<BoutReal>(output["rho_s0"]))}});
+      set_with_attrs(
+          output["target_face_phi_" + suffix], target_phi[side],
+          {{"time_dimension", "t"},
+           {"units", "V"},
+           {"conversion", get<BoutReal>(output["Tnorm"])},
+           {"description", "Sheath midpoint potential in field-aligned Z coordinates"}});
+    }
+  }
+  MPI_Allreduce(MPI_IN_PLACE, totals.data(), static_cast<int>(totals.size()), MPI_DOUBLE,
+                MPI_SUM, BoutComm::get());
+  for (size_t channel = 0; channel < channels.size(); ++channel) {
+    for (size_t target = 0; target < labels.size(); ++target) {
+      set_with_attrs(
+          output["target_current_" + std::string{channels[channel]} + "_"
+                 + labels[target]],
+          totals[4 * channel + target],
+          {{"time_dimension", "t"},
+           {"units", "A"},
+           {"conversion", current_unit},
+           {"description", "Outward current through target; simulated domain"}});
     }
   }
 }

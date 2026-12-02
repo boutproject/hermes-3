@@ -1,0 +1,13 @@
+[evolve_vorticity_ion_energy]
+phi_relaxation = adaptive
+radial_boundary = no_slip_core_zero_current
+phi_solver = fv
+diagnose = true
+core_psi_wall = neumann
+core_diamagnetic_face = open
+core_reynolds_ac = open
+diamagnetic_target_current = open
+
+[polarisation_drift]
+chi_solver = fv
+diagnose = true

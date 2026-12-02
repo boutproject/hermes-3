@@ -404,6 +404,136 @@ after conversion. They use the pressure-recovery potentials and guards that
 formed the diamagnetic work, before subsequent sheath guard updates, and are
 computed only at output times.
 
+Diamagnetic target current
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The diamagnetic current at nonperiodic Y boundaries is open by default. Close
+it to match the existing closed diamagnetic particle drift with
+
+.. code-block:: ini
+
+   [evolve_vorticity_ion_energy]
+   diamagnetic_target_current = closed
+
+The ``open`` setting preserves the existing equations. With ``closed``, both
+electron and ion current face fluxes are zero. The same face table corrects
+the current divergence, electron gradient work and ion/electron electrical
+transport, using aligned Y neighbors. A radial wall and a target at a corner
+receive independent corrections. This requires the centered-derivative and
+geometry conditions described above. PF and outer radial diamagnetic currents
+retain their existing treatment.
+
+Always-saved ``target_current_<channel>_<target>`` scalars use channels
+``diamagnetic_open``, ``diamagnetic_effective`` and ``parallel`` and targets
+``lower_y``, ``upper_y``, ``lower_y_inner`` and ``upper_y_inner``. These are
+outward-positive currents in A after conversion. The open reconstruction is
+saved even when closure is enabled. Parallel current uses the completed
+sheath density and velocity midpoints for all charged species, with the
+same midpoint area as the sheath component.
+
+With ``diagnose = true``, ``target_face_<channel>_{lower,upper}`` saves the
+corresponding face currents in adjacent physical cells in mesh coordinates.
+``target_face_area_{lower,upper}`` supplies their target mask and area.
+``target_face_phi_{lower,upper}`` saves sheath midpoint potentials in
+**field-aligned Z coordinates**, where the sheath saturation condition is
+applied. The area is Z independent for supported modified boundaries. With
+``[diamagnetic_drift] diagnose = true`` and ``form = divergence``,
+``target_face_diamagnetic_particles_<species>_{lower,upper}`` saves the
+particle flux used by the centered Y part of the production drift operator.
+
+Boundary comparison runs
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+The tools in ``examples/tokamak-3D/core-hybrid-diamagnetic`` prepare isolated
+runs and analyse native outputs. They use two reference cases: K excludes
+poloidal flows and L includes them. Each case's original input, production
+mesh and restart checkpoint must be supplied on the machine running the
+simulation. The scripts do not launch simulations during preparation.
+
+All experiments use adaptive recovery, ``no_slip_core_zero_current``, FV phi
+and chi inverses, and current/work diagnostics. The input deltas select:
+
+.. list-table:: Boundary comparisons
+   :header-rows: 1
+
+   * - ID
+     - Changes from the reference
+   * - E6
+     - Reference: all new boundary options retain their defaults.
+   * - E7
+     - Full hybrid core wall.
+   * - E8
+     - Closed diamagnetic target current.
+   * - E9
+     - Hybrid core wall and closed target current.
+   * - E9f
+     - E9 started from the original initial conditions.
+
+For example, prepare L restart runs at normalised time 8041, with 50 outputs
+spaced by 0.1:
+
+.. code-block:: console
+
+   python examples/tokamak-3D/core-hybrid-diamagnetic/prepare.py \
+     --case L --input /runs/L/BOUT.inp --restart /checkpoints/L-8041 \
+     --mesh /grids/tokamak.nc --exe build/hermes-3 \
+     --nproc 128 --output /runs/L/core-target-comparison
+   bash /runs/L/core-target-comparison/E6/run.sh
+
+Launch each generated ``run.sh`` through the site's usual allocation. Use
+``--launcher 'srun -n'`` or another MPI prefix if required. Preparation checks
+every restart rank, time and stored decomposition, and copies the checkpoint
+without repartitioning it. For K, change ``--case K`` and supply the checkpoint
+at 10901; the default continuation is 20 outputs spaced by 1. Override the
+checkpoint time with ``--restart-time`` when using an earlier checkpoint.
+
+For a fresh run, supply the **original initial-condition input**, select E9f,
+and choose a duration long enough to follow the thermal margin:
+
+.. code-block:: console
+
+   python examples/tokamak-3D/core-hybrid-diamagnetic/prepare.py \
+     --case L --input /runs/L-original/BOUT.inp --mesh /grids/tokamak.nc \
+     --exe build/hermes-3 --nproc 128 --nxpe 8 --experiments E9f \
+     --fresh-duration 10000 --fresh-output-step 10 \
+     --output /runs/L/fresh-comparison
+
+E9f does not copy or read restart files. Its default output spacing is 1 for K
+and 0.1 for L; ``--fresh-output-step`` can set a coarser cadence while locating
+onset. Once the minimum thermal margin becomes negative, retain the default
+cadence for subsequent comparisons. Roundup to a whole output interval may
+extend the requested duration slightly.
+
+Analyse the saved runs with xhermes on its ``total-energy`` branch:
+
+.. code-block:: console
+
+   python examples/tokamak-3D/core-hybrid-diamagnetic/analyse.py \
+     --run L:E6=/runs/L/core-target-comparison/E6 \
+     --run L:E7=/runs/L/core-target-comparison/E7 \
+     --run L:E8=/runs/L/core-target-comparison/E8 \
+     --run L:E9=/runs/L/core-target-comparison/E9 \
+     --output /runs/L/core-target-analysis
+
+Per-run CSVs report accepted-output ``H = Eion-K_parallel-K_perp`` minima,
+physical-array locations, negative volume fraction and integrated deficit;
+core work by channel and weight; surface-mean psi and wall K-perp share;
+open diamagnetic versus parallel target currents; target-cell minimum Te;
+area-weighted target saturation; recovery iterations and relaxation; and
+CVODE counter differences. Saturation uses the aligned midpoint potential
+against a constant sheath wall voltage (0 V by default); use
+``--wall-potential`` for a different constant bias.
+
+The first CVODE record is a placeholder. Differences involving it, negative
+counter resets and the first cost interval crossing a comparison-window edge
+are excluded. ``comparison.csv`` uses each case's common restart window;
+E9f is compared separately. ``full-run-summary.csv`` retains each complete
+available history. ``common-windows.json``, ``terminal-outcomes.json`` and
+``onset.json`` record comparison limits, failures found in terminal logs or
+completion against the manifest, and onset from accepted-output fields.
+Missing terminal evidence is reported explicitly. Analysis loads one output
+at a time to limit memory use on large native datasets.
+
 Options and outputs
 -------------------
 

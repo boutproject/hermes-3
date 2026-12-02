@@ -14,6 +14,8 @@
 #include <bout/options.hxx>
 #include <bout/vector2d.hxx>
 
+#include <array>
+#include <map>
 #include <string>
 
 BOUT_ENUM_CLASS(DiamagneticForm, gradient, divergence, bracket);
@@ -24,17 +26,20 @@ struct DiamagneticDrift : public NamedComponent<DiamagneticDrift> {
   DiamagneticDrift(std::string name, Options& options, [[maybe_unused]] Solver* solver);
 
   static constexpr auto type = "diamagnetic_drift";
-  void outputVars(Options& state) override { balance.output(state, component_name); }
+  void outputVars(Options& state) override;
 
 private:
   DomainBalance balance;
   std::string component_name;
+  bool diagnose{false};
+  std::map<std::string, std::array<Field3D, 2>> target_particle_flux;
   /// Calculate the diamagnetic sink for a single evolved quantity
   /// using divergence form:
   ///
   ///   factor * Div(quantity * T / q * Curlb_B)
   Field3D calculateDivergenceForm(const Field3D& quantity, const Field3D& temperature,
-                                  BoutReal charge, BoutReal factor = 1.0);
+                                  BoutReal charge, BoutReal factor = 1.0,
+                                  std::array<Field3D, 2>* targets = nullptr);
 
   /// Calculate the diamagnetic sink for a single evolved quantity
   /// using gradient form:

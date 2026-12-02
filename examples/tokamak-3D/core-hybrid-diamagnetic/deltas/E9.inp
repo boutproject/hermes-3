@@ -1,0 +1,5 @@
+[evolve_vorticity_ion_energy]
+core_psi_wall = surface_mean_dc
+core_diamagnetic_face = surface_mean
+core_reynolds_ac = closed
+diamagnetic_target_current = closed

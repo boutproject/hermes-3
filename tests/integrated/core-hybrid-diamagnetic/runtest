@@ -12,7 +12,11 @@ from ion_energy_test import launch, parser
 
 HERE = Path(__file__).resolve().parent
 cli = parser(__doc__)
-cli.add_argument("--phase", choices=("all", "core", "nonorthogonal"), default="all")
+cli.add_argument(
+    "--phase",
+    choices=("all", "core", "nonorthogonal", "targets", "shifted"),
+    default="all",
+)
 args = cli.parse_args()
 template = HERE.parent / "fv-ion-energy/data/BOUT.inp"
 DEFAULTS = (
@@ -193,3 +197,131 @@ if args.phase in ("all", "core", "nonorthogonal"):
             < 1e-11
         )
     print("Nonorthogonal hybrid current and work checks passed")
+
+if args.phase in ("all", "targets", "shifted"):
+    target_settings = (
+        "hermes:components=e,d+,impurity,evolve_vorticity_ion_energy,polarisation_drift,diamagnetic_drift,sheath_boundary",
+        "diamagnetic_drift:form=divergence",
+        "diamagnetic_drift:radial_boundary=closed",
+        "diamagnetic_drift:diagnose=true",
+        "initial:nd=0.5+0.01*x+0.001*cos(y)",
+        "initial:nj=0.2+0.001*x",
+        "mesh:bxcvy=1e3",
+        "mesh:nz=7",
+        "e:bndry_flux=true",
+        "d+:bndry_flux=true",
+        "impurity:bndry_flux=true",
+        "solver:output_step=1e-8",
+    )
+    if args.phase != "shifted":
+        default = run("target-default", options=target_settings)
+        opened = run(
+            "target-open",
+            options=(
+                *target_settings,
+                "evolve_vorticity_ion_energy:diamagnetic_target_current=open",
+            ),
+        )
+        for name in (
+            "phi",
+            "Eion",
+            "Vort",
+            "Tion",
+            "ion_chi",
+            "Nd+",
+            "Nimpurity",
+            "Pe",
+        ):
+            np.testing.assert_array_equal(default[name], opened[name])
+        with xhermes.open(
+            args.output_root / "target-open",
+            unnormalise=False,
+            keep_xboundaries=False,
+            keep_yboundaries=True,
+        ) as saved:
+            fields = [
+                "Ne",
+                "Ve",
+                "Nd+",
+                "Vd+",
+                "Nimpurity",
+                "Vimpurity",
+                "target_face_area_lower",
+                "target_face_area_upper",
+                "target_face_parallel_lower",
+                "target_face_parallel_upper",
+            ]
+            saved = saved[fields].load(scheduler="synchronous")
+        for side, cell, guard, sign in (("lower", 2, 1, -1), ("upper", -3, -2, 1)):
+            expected = (
+                sum(
+                    charge
+                    * 0.25
+                    * (
+                        saved["N" + species].isel(y=cell)
+                        + saved["N" + species].isel(y=guard)
+                    )
+                    * (
+                        saved["V" + species].isel(y=cell)
+                        + saved["V" + species].isel(y=guard)
+                    )
+                    for species, charge in (("e", -1), ("d+", 1), ("impurity", 2))
+                )
+                * sign
+                * saved[f"target_face_area_{side}"].isel(y=cell)
+            )
+            np.testing.assert_allclose(
+                saved[f"target_face_parallel_{side}"].isel(y=cell),
+                expected,
+                rtol=1e-12,
+                atol=1e-10,
+            )
+    closed_option = "evolve_vorticity_ion_energy:diamagnetic_target_current=closed"
+    for label, options in (
+        ("target-closed", (closed_option,)),
+        (
+            "target-hybrid-shifted",
+            (
+                *HYBRID,
+                closed_option,
+                "mesh:paralleltransform:type=shifted",
+                "mesh:zShift=0.002*cos(y)+0.001*x",
+                "mesh:ShiftAngle=0",
+                "input:transform_from_field_aligned=false",
+            ),
+        ),
+    ):
+        if args.phase == "shifted" and "shifted" not in label:
+            continue
+        closed = run(label, nxpe=2, options=(*target_settings, *options))
+        for side in ("lower", "upper"):
+            effective = closed[f"target_face_diamagnetic_effective_{side}"].isel(
+                x=slice(2, -2)
+            )
+            assert float(abs(effective).max()) == 0
+            charge_flux = sum(
+                charge
+                * closed[f"target_face_diamagnetic_particles_{species}_{side}"].isel(
+                    x=slice(2, -2)
+                )
+                for species, charge in (("e", -1), ("d+", 1), ("impurity", 2))
+            )
+            np.testing.assert_allclose(effective, charge_flux, rtol=0, atol=1e-12)
+            raw = closed[f"target_face_diamagnetic_open_{side}"].isel(x=slice(2, -2))
+            assert float(abs(raw).max()) > 0
+            # Diagnostics retain both radial wall and target faces at corner cells.
+            area = closed[f"target_face_area_{side}"]
+            assert bool((area.isel(x=2) > 0).any())
+            assert bool((area.isel(x=-3) > 0).any())
+            for channel in ("diamagnetic_open", "diamagnetic_effective", "parallel"):
+                fields = closed[f"target_face_{channel}_{side}"].isel(x=slice(2, -2))
+                labels = (f"{side}_y", f"{side}_y_inner")
+                total = sum(
+                    closed[f"target_current_{channel}_{target}"] for target in labels
+                )
+                np.testing.assert_allclose(
+                    total, fields.sum(("x", "y", "z")), rtol=1e-12, atol=1e-10
+                )
+        if "shifted" in label:
+            assert float(abs(closed.zShift).max()) > 0
+    print("Target current, particle consistency, corners and shifted SBP checks passed")

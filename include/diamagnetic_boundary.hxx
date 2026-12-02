@@ -21,6 +21,8 @@ public:
   /// Local SBP residual and absolute work scale, for a subsequent MPI sum.
   std::array<BoutReal, 2> sbpResidual(const Field3D& potential) const;
   const Field3D& radialFlux() const { return radial_flux; }
+  /// Outward target current, stored in adjacent physical cells in mesh coordinates.
+  Field3D targetFlux(bool lower, bool open_reconstruction) const;
 
 private:
   struct Face {

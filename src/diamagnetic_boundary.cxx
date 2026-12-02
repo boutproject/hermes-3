@@ -114,6 +114,20 @@ Field3D DiamagneticBoundary::correctDivergence(Field3D divergence) const {
   return divergence;
 }
 
+Field3D DiamagneticBoundary::targetFlux(bool lower, bool open_reconstruction) const {
+  Field3D result = zeroFrom(current.y);
+  result.setDirectionY(YDirectionType::Aligned);
+  for (const auto& face : faces) {
+    if (face.aligned && (face.sign < 0) == lower) {
+      result(face.x, face.y, face.z) =
+          face.sign
+          * (open_reconstruction ? 0.5 * (face.cell_current + face.guard_current)
+                                 : face.flux);
+    }
+  }
+  return fromFieldAligned(result, "RGN_ALL");
+}
+
 Field3D DiamagneticBoundary::gradientWork(const Field3D& potential) const {
   Field3D result = current * Grad(potential);
   bool modified = false;
