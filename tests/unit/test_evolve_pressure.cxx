@@ -142,3 +142,50 @@ TEST_F(EvolvePressureTest, KeepSolverPressure) {
   }
   EXPECT_GT(dilute, 0);
 }
+
+using PressureDiagnosticTest = FakeMeshFixture_tmpl<7, 9, 3, false, 2>;
+
+TEST_F(PressureDiagnosticTest, NumericalViscousHeatingMatchesAppliedEnergy) {
+  static_cast<FakeMesh*>(mesh)->ix_separatrix = 0;
+  Field3D velocity{0.0};
+  for (const auto& i : velocity.getRegion("RGN_ALL")) {
+    velocity[i] = 0.1 * i.y() * i.y();
+  }
+  const Options state{{"fastest_wave", 3.0},
+                      {"species",
+                       {{"e",
+                         {{"AA", 1.0},
+                          {"density", 1.0},
+                          {"pressure", 1.0},
+                          {"temperature", 1.0},
+                          {"velocity", velocity}}}}}};
+  Field3D unheated_rhs;
+  for (bool heating : {false, true}) {
+    FakeSolver solver;
+    Options options{
+        {"units", {{"eV", 3.0}, {"inv_meters_cubed", 2.0}, {"seconds", 0.25}}},
+        {"e",
+         {{"thermal_conduction", false},
+          {"diagnose", true},
+          {"numerical_viscous_heating", heating}}}};
+    EvolvePressure component("e", options, &solver);
+    component.finally(state);
+    const Field3D rhs = solver.getTimeDerivs()["Pe"].as<Field3D>();
+    Options output{{"Nnorm", 2.0}, {"Tnorm", 3.0}, {"rho_s0", 5.0}, {"Omega_ci", 4.0}};
+    component.outputVars(output);
+    if (!heating) {
+      EXPECT_FALSE(output.isSet("Ee_nvh"));
+      unheated_rhs = copy(rhs);
+      continue;
+    }
+    ASSERT_TRUE(output.isSet("Ee_nvh"));
+    const Field3D energy_source = output["Ee_nvh"].as<Field3D>();
+    EXPECT_GT(max(abs(rhs - unheated_rhs), false), 1e-8);
+    for (const auto& i : rhs.getRegion("RGN_NOBNDRY")) {
+      EXPECT_NEAR(energy_source[i], 1.5 * (rhs[i] - unheated_rhs[i]), 1e-12);
+    }
+    EXPECT_EQ(output["Ee_nvh"].attributes["units"].as<std::string>(), "W m^-3");
+    EXPECT_EQ(output["Ee_nvh"].attributes["conversion"].as<BoutReal>(),
+              output["ddt(Pe)"].attributes["conversion"].as<BoutReal>());
+  }
+}

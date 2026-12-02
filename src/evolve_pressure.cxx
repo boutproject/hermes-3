@@ -593,9 +593,9 @@ void EvolvePressure::outputVars(Options& state) {
 
     if (numerical_viscous_heating) {
       set_with_attrs(
-          state[std::string("E") + name + std::string("_nvh")], Sp_nvh * 3 / .2,
+          state[std::string("E") + name + std::string("_nvh")], 1.5 * Sp_nvh,
           {{"time_dimension", "t"},
-           {"units", "W"},
+           {"units", "W m^-3"},
            {"conversion", Pnorm * Omega_ci},
            {"standard_name", "energy source"},
            {"long_name", name + " energy source from numerical viscous heating"},
