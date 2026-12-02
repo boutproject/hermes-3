@@ -106,12 +106,16 @@ private:
   Field3D charge_mismatch, limiter;
   Field3D Jpar{0.0}, DivJpar{0.0}, current_rhs{0.0}, auxiliary_residual{0.0};
   bout::ion_energy::XZFaceFluxes polarisation_flux;
+  std::map<std::string, Field3D> wall_currents;
+  Field3D wall_phi, wall_psi, wall_slice_source;
   std::vector<BoutReal> wall_rate_inner, wall_rate_outer;
   bool core_row{false}, core_zero_current{false};
+  bool core_ac_flux_closed{false};
   int core_x_root{0};
   Field3D core_unit_response;
   BoutReal core_conductance{0.0};
   void initialiseCoreResponse();
+  void applyChiBoundary(Field3D& field) const;
   void transformConservative(GuardedOptions& state);
   void solveConservativePotential(const Field3D& rhs, const Field3D& surviving_current);
   void outputConservative(Options& state);

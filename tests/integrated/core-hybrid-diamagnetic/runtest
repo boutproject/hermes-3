@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Core current/work and diamagnetic SBP properties from hermes-3 outputs."""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import xhermes
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ion_energy_test import launch, parser
+
+HERE = Path(__file__).resolve().parent
+cli = parser(__doc__)
+cli.add_argument("--phase", choices=("all", "core", "nonorthogonal"), default="all")
+args = cli.parse_args()
+template = HERE.parent / "fv-ion-energy/data/BOUT.inp"
+DEFAULTS = (
+    "evolve_vorticity_ion_energy:core_psi_wall=neumann",
+    "evolve_vorticity_ion_energy:core_diamagnetic_face=open",
+    "evolve_vorticity_ion_energy:core_reynolds_ac=open",
+)
+HYBRID = (
+    "evolve_vorticity_ion_energy:core_psi_wall=surface_mean_dc",
+    "evolve_vorticity_ion_energy:core_diamagnetic_face=surface_mean",
+    "evolve_vorticity_ion_energy:core_reynolds_ac=closed",
+)
+
+
+def run(label, nxpe=1, options=()):
+    settings = (
+        f"NXPE={nxpe}",
+        "mesh:ny=32",
+        "mesh:ixseps1=10",
+        "mesh:ixseps2=10",
+        "mesh:jyseps1_1=7",
+        "mesh:jyseps2_1=15",
+        "mesh:jyseps1_2=15",
+        "mesh:jyseps2_2=23",
+        "mesh:ny_inner=16",
+        "mesh:bxcvx=1e-5*sin(2*y)",
+        "mesh:bxcvy=1e5",
+        "mesh:dx=mesh:Lrad*mesh:Rxy*mesh:Bpxy/(mesh:nx-4)*(1+0.1*x)",
+        "mesh:dy=2*pi/mesh:ny*(1+0.1*cos(y))",
+        "solver:nout=1",
+        "solver:output_step=1e-6",
+        "e:type=quasineutral,evolve_pressure,evolve_momentum",
+        "Ve:bndry_all=neumann",
+        "NVe:function=0",
+        "Pe:function=1+0.002*cos(y)+0.01*cos(z)",
+        "Eion:function=3+0.01*cos(z)+0.001*cos(y)",
+        "Vort:function=0.001*sin(z)*sin(pi*x)^2+0.00001*cos(y)*x",
+        "evolve_vorticity_ion_energy:phi_solver=fv",
+        "evolve_vorticity_ion_energy:phi_boundary_velocity=100",
+        "evolve_vorticity_ion_energy:initial_phi=0.2+0.04*cos(y)+0.02*x",
+        "evolve_vorticity_ion_energy:radial_boundary=no_slip_core_zero_current",
+        "polarisation_drift:chi_solver=fv",
+        "polarisation_drift:polarisation_density_threshold=0",
+        *options,
+    )
+    merged = {item.split("=", 1)[0]: item for item in settings}
+    path = launch(args, label, template, tuple(merged.values()), nproc=4 * nxpe)
+    with xhermes.open(
+        path, unnormalise=False, keep_xboundaries=True, keep_yboundaries=False
+    ) as data:
+        ds = data.load(scheduler="synchronous")
+    assert int(ds.ion_phi_rhs_fails.max()) == 0, label
+    assert int(ds.ion_phi_cap_hits.max()) == 0, label
+    assert int(ds.ion_chi_rhs_fails.max()) == 0, label
+    with xhermes.open(path, keep_xboundaries=False, keep_yboundaries=False) as data:
+        data = data.load(scheduler="synchronous")
+        for quantity in ("energy", "particles_d+", "particles_impurity"):
+            budget = xhermes.balance(data, quantity, derivative="difference").compute()
+            assert np.isfinite(budget.residual).all(), (label, quantity)
+            change = float(budget.content.isel(t=-1) - budget.content.isel(t=0))
+            supplied = np.trapezoid(
+                budget.input - budget.output + budget.bulk, budget.t
+            )
+            assert abs(change - supplied) / float(budget.content.isel(t=0)) < 1e-8, (
+                label,
+                quantity,
+            )
+    residuals = [name for name in ds if name.startswith("diamagnetic_sbp_residual_")]
+    assert len(residuals) == 6
+    for name in residuals:
+        scale = ds[name.replace("sbp_residual", "sbp_scale")]
+        relative = abs(ds[name]) / np.maximum(scale, np.finfo(float).tiny)
+        assert float(relative.max()) < 1e-12, (label, name, relative.values)
+    return ds
+
+
+if args.phase in ("all", "core"):
+    baseline = run("default")
+    explicit = run("explicit-default", options=DEFAULTS)
+    for name in ("phi", "Eion", "Vort", "Tion", "ion_chi", "Nd+", "Nimpurity", "Pe"):
+        np.testing.assert_array_equal(baseline[name], explicit[name])
+
+    cases = {
+        "psi": HYBRID[:1],
+        "diamagnetic": HYBRID[1:2],
+        "reynolds": HYBRID[2:],
+        "hybrid": HYBRID,
+    }
+    for name, options in cases.items():
+        reference = run(name + "-1x4", options=options)
+        other = run(name + "-2x4", nxpe=2, options=options)
+        for scalar in reference:
+            if reference[scalar].dims == ("t",) and scalar.startswith(
+                (
+                    "wall_current_",
+                    "wall_power_",
+                    "wall_slice_",
+                    "ion_core_",
+                    "diamagnetic_",
+                )
+            ):
+                if scalar == "ion_core_wall_rate":
+                    meta = reference.attrs["metadata"]
+                    unit = meta["Tnorm"] * meta["Omega_ci"]
+                    np.testing.assert_allclose(
+                        reference[scalar] / unit,
+                        other[scalar] / unit,
+                        rtol=1e-10,
+                        atol=64 * np.finfo(float).eps,
+                        err_msg=scalar,
+                    )
+                    continue
+                atol = 1e-11
+                if scalar.startswith("diamagnetic_sbp_residual_"):
+                    scale = reference[scalar.replace("sbp_residual", "sbp_scale")]
+                    atol = max(atol, 1e-12 * float(scale.max()))
+                np.testing.assert_allclose(
+                    reference[scalar],
+                    other[scalar],
+                    rtol=1e-10,
+                    atol=atol,
+                    err_msg=scalar,
+                )
+        if name in ("psi", "hybrid"):
+            psi = reference.ion_pressure_potential.isel(y=slice(8, 24))
+            cell = psi.isel(x=2)
+            face = 0.5 * (cell + psi.isel(x=1))
+            assert float(abs(face.mean("z") - face.mean(("y", "z"))).max()) < 1e-12
+            np.testing.assert_allclose(
+                face - face.mean("z"), cell - cell.mean("z"), rtol=0, atol=1e-12
+            )
+        if name in ("diamagnetic", "hybrid"):
+            current = reference.wall_face_current_other.isel(x=2, y=slice(8, 24))
+            scale = abs(current).sum(("y", "z"))
+            assert float(scale.min()) > 0
+            assert (
+                float((abs(reference.wall_current_core_other_net) / scale).max())
+                < 1e-12
+            )
+            assert float(abs(reference.wall_current_core_other_ac).max()) < 1e-12
+        if name in ("reynolds", "hybrid"):
+            assert float(abs(reference.wall_current_core_reynolds_ac).max()) < 1e-12
+            if name == "reynolds":
+                np.testing.assert_allclose(
+                    reference.wall_current_core_reynolds_net.isel(t=0),
+                    baseline.wall_current_core_reynolds_net.isel(t=0),
+                    rtol=1e-12,
+                    atol=1e-12,
+                )
+        if name == "hybrid":
+            for weight in ("phi", "psi_dc", "psi_ac"):
+                terms = [
+                    reference[f"wall_power_core_{channel}_{weight}"]
+                    for channel in ("chi", "reynolds", "viscous", "other")
+                ]
+                assert (
+                    float(
+                        (abs(sum(terms)) / (1 + sum(abs(term) for term in terms))).max()
+                    )
+                    < 1e-11
+                )
+
+if args.phase in ("all", "core", "nonorthogonal"):
+    # Nonorthogonal geometry must close the complete normal chi flux, not just DDX.
+    nonorthogonal = run(
+        "hybrid-g13", nxpe=2, options=(*HYBRID, "mesh:sinty=1", "mesh:nz=7")
+    )
+    assert float(abs(nonorthogonal.g13).max()) > 0
+    assert float(nonorthogonal.ion_chi.isel(x=2, y=slice(8, 24)).std("z").max()) > 1e-12
+    assert float(abs(nonorthogonal.wall_current_core_chi_ac).max()) < 1e-11
+    for weight in ("phi", "psi_dc", "psi_ac"):
+        terms = [
+            nonorthogonal[f"wall_power_core_{channel}_{weight}"]
+            for channel in ("chi", "reynolds", "viscous", "other")
+        ]
+        assert (
+            float((abs(sum(terms)) / (1 + sum(abs(term) for term in terms))).max())
+            < 1e-11
+        )
+    print("Nonorthogonal hybrid current and work checks passed")

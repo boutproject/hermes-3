@@ -306,6 +306,104 @@ mean rate in V, V and V/s. They are available with full diagnostics disabled.
 Core collectives include only first-X ranks with closed Y surfaces; the unit
 chi response spans the full X domain and is broadcast along the core X rows.
 
+Hybrid core walls
+~~~~~~~~~~~~~~~~~
+
+With either common-core wall mode, three optional settings modify the core face:
+
+.. code-block:: ini
+
+   [evolve_vorticity_ion_energy]
+   radial_boundary = no_slip_core_zero_current
+   phi_boundary_velocity = 1000
+   core_psi_wall = surface_mean_dc
+   core_diamagnetic_face = surface_mean
+   core_reynolds_ac = closed
+
+   [polarisation_drift]
+   implementation = conservative
+   chi_solver = fv
+   polarisation_ac_boundary = neumann
+
+Their defaults are ``neumann``, ``open`` and ``open``, respectively. A nondefault
+core option requires ``no_slip_core_average`` or ``no_slip_core_zero_current``.
+
+``core_psi_wall = surface_mean_dc`` changes only the DC wall value of psi:
+
+.. math::
+
+   \psi_g(y,z) = \psi_b(y,z)
+       +2\left(\langle\psi_b\rangle_w-\overline{\psi_b}^{\,Z}(y)\right).
+
+The weights are the physical core face areas. The surface mean is recomputed
+after every recovered pressure update, including adaptive relaxation. The psi
+face retains the boundary cell's AC part, so the added wall-normal jump depends
+on the Y variation of its DC part. Ion pressure guards retain their Neumann
+condition. Chi DC data still use the phi wall rate, omitting the time derivative
+of the surface-mean psi.
+
+``core_diamagnetic_face = surface_mean`` uses separate area-weighted means of
+electron and total ion pressure in the core face current. The numerical core
+curvature flux must sum to zero within relative tolerance ``1e-10``; this is
+checked and logged at initialisation. Each group then has zero net core current
+and zero AC core current.
+
+``core_reynolds_ac = closed`` replaces each core Reynolds face current by its
+Z mean before current divergence, chi recovery, transport or work uses it.
+Its DC current is retained. With all three options enabled, chi AC uses zero
+normal current, including the cross-metric ``g13`` term. The FV inverse and its
+ghost values use the same Fourier boundary relation. This combined mode requires
+``chi_solver = fv`` even with the average-rate wall control.
+
+The complete hybrid with zero-current control gives zero *summed* core work.
+Individual chi and Reynolds DC powers can be nonzero and cancel. Particle-carried
+thermal and kinetic energy transport is a separate contribution to total power.
+
+Additional scalars report ``ion_core_psi_surface_mean``,
+``ion_core_psi_wall_dc_spread``, ``ion_core_pressure_mean_e``,
+``ion_core_pressure_mean_i`` and ``ion_core_wall_KE_perp``. The last quantity is
+the core boundary cell's X-face share of perpendicular kinetic energy,
+one quarter of face flux times the potential jump. Restored
+``wall_current_{core,pf,outer}_{chi,reynolds,viscous,other}_{net,ac}`` and
+``wall_power_{core,pf,outer}_{chi,reynolds,viscous,other}_{phi,psi_dc,psi_ac}``
+scalars separate the current and work channels. Psi work uses the actual wall
+midpoint, including the DC modification. These are breakdowns of the existing
+transport accounting and must not be added again to total output power.
+
+Diamagnetic boundary work
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Centered ``Div(J)`` differentiates the contravariant products ``J_metric*J^d``;
+``Grad(p)`` supplies covariant centered derivatives. For C2 differences, let
+``a`` be the current product including transverse cell widths, and let
+``F = (a_b+a_g)/2``. The outward boundary term of the paired operators is
+
+.. math::
+
+   B = s\left[p_b F + \frac{a_b}{2}(p_g-p_b)\right],
+
+where ``s`` is the outward orientation. A modified face uses current ``F_new``
+and midpoint ``p_f = (p_b+p_g)/2``. Explicit boundary-cell corrections replace
+the divergence flux by ``F_new`` and the gradient contribution by
+``F_new*(p_f-p_b)``, giving ``B = s*p_f*F_new``. The centered product divergence
+``Div(p*J)`` has a different original face flux,
+``(p_b*a_b+p_g*a_g)/2``; its correction replaces that flux by ``p_f*F_new``.
+All corrections use one face table per electron/ion group.
+
+Normal ``dx`` or ``dy`` cancels against cell volume in this identity, so it
+allows nonuniform spacing in the differentiated direction. Modified faces
+require C2 X/Y derivatives, Z-independent metrics, ``dy*dz`` constant along X,
+and ``dx*dz`` constant along Y. Identity and shifted parallel transforms are
+supported; Y corrections use the aligned neighbors of the centered derivative.
+
+For groups ``e`` and ``i`` and potentials ``phi``, ``psi`` and ``Phi``,
+``diamagnetic_sbp_residual_<group>_<potential>`` saves the paired volume integral
+minus its boundary work. ``diamagnetic_sbp_scale_<group>_<potential>`` saves the
+absolute volume and boundary work used to assess roundoff. Both have units W
+after conversion. They use the pressure-recovery potentials and guards that
+formed the diamagnetic work, before subsequent sheath guard updates, and are
+computed only at output times.
+
 Options and outputs
 -------------------
 

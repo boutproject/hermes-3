@@ -10,6 +10,7 @@
 #include <bout/vectormetric.hxx>
 
 #include "component.hxx"
+#include "diamagnetic_boundary.hxx"
 #include "domain_balance.hxx"
 #include "fv_laplace_xz.hxx"
 #include "guarded_options.hxx"
@@ -23,6 +24,9 @@
 BOUT_ENUM_CLASS_NS(bout::ion_energy, RadialBoundary, fixed, free_slip, no_slip,
                    no_slip_core_zero_current, no_slip_core_average);
 BOUT_ENUM_CLASS_NS(bout::ion_energy, PolarisationACBoundary, neumann, dirichlet);
+BOUT_ENUM_CLASS_NS(bout::ion_energy, CorePsiWall, neumann, surface_mean_dc);
+BOUT_ENUM_CLASS_NS(bout::ion_energy, CoreDiamagneticFace, open, surface_mean);
+BOUT_ENUM_CLASS_NS(bout::ion_energy, CoreReynoldsAC, open, closed);
 
 namespace bout::ion_energy {
 /// All radial settings are derived once from the two boundary enums.
@@ -257,6 +261,19 @@ private:
   std::vector<BoutReal> wall_rate_inner; ///< Current inner wall dphi/dt, by local y
   std::vector<BoutReal> wall_rate_outer; ///< Current outer wall dphi/dt, by local y
   bool uniform_core_wall{false}, core_wall_owner{false};
+  bout::ion_energy::CorePsiWall core_psi_wall;
+  bout::ion_energy::CoreDiamagneticFace core_diamagnetic_face;
+  bout::ion_energy::CoreReynoldsAC core_reynolds_ac;
+  BoutReal core_area{0.0};
+  std::array<BoutReal, 2> core_pressure_means{};
+  void initialiseCoreGeometry();
+  void validateDiamagneticBoundaryGeometry() const;
+  void applyPsiBoundary();
+  void updateCorePressureMeans(const Field3D& electron_pressure);
+  void outputCoreHybridState(Options& output) const;
+  std::array<std::unique_ptr<bout::ion_energy::DiamagneticBoundary>, 2>
+      diamagnetic_boundaries;
+  Field3D diamagnetic_phi, diamagnetic_psi;
   BoutReal core_projection_change{0.0};
   void projectCoreBoundaryState();
   void outputCoreWallState(Options& output) const;

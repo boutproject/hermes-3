@@ -17,4 +17,10 @@ std::map<std::string, Field3D> radialWallFaceFluxes(const Field3D& chi_x,
                                                     const Field3D& viscous_x,
                                                     const Field3D& other_x);
 
+/// Output-only DC/AC wall accounting. Inputs and the RHS are preserved.
+/// slice_source is the non-X-Z-Reynolds part of the chi current-continuity RHS.
+void outputRadialWallCurrents(Options& output,
+                              const std::map<std::string, Field3D>& currents,
+                              const Field3D& phi, const Field3D& psi,
+                              const Field3D& slice_source, bool diagnose);
 } // namespace bout::ion_energy

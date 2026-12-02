@@ -68,14 +68,16 @@ BoutReal guardSign(int flags, int k) {
 }
 } // namespace
 
-FVLaplaceXZ::FVLaplaceXZ(const Field3D& coefficient, int inner_flags, int outer_flags)
+FVLaplaceXZ::FVLaplaceXZ(const Field3D& coefficient, int inner_flags, int outer_flags,
+                         bool core_ac_flux_closed)
     : mesh(coefficient.getMesh()), coefficient(copy(coefficient)),
       inner_flags(inner_flags), outer_flags(outer_flags),
       nx(mesh->xend - mesh->xstart + 1), ny(mesh->yend - mesh->ystart + 1),
       modes(mesh->LocalNz / 2 + 1),
       constant_null_mode(
           mesh->periodicX
-          || ((inner_flags & INVERT_DC_GRAD) && (outer_flags & INVERT_DC_GRAD))) {
+          || ((inner_flags & INVERT_DC_GRAD) && (outer_flags & INVERT_DC_GRAD))),
+      core_ac_flux_closed(core_ac_flux_closed) {
   validateFVLaplaceXZ(coefficient);
   radial_solver.setup(mesh->getXcomm(), nx);
   radial_solver.setPeriodic(mesh->periodicX);
@@ -107,6 +109,46 @@ FVLaplaceXZ::FVLaplaceXZ(const Field3D& coefficient, int inner_flags, int outer_
   if (!std::isfinite(self_check_residual) || self_check_residual > 1e-10) {
     throw BoutException("FV X-Z startup self-check failed: relative residual {} > 1e-10",
                         self_check_residual);
+  }
+}
+
+dcomplex FVLaplaceXZ::coreACMultiplier(int y, int mode) const {
+  const auto* coord = coefficient.getCoordinates();
+  const int guard = mesh->xstart - 1, cell = mesh->xstart;
+  const BoutReal k =
+      0.5 * (coefficient(guard, y, 0) + coefficient(cell, y, 0))
+      * (coord->J()(guard, y, 0) * coord->g11()(guard, y, 0) * coord->dz()(guard, y, 0)
+         + coord->J()(cell, y, 0) * coord->g11()(cell, y, 0) * coord->dz()(cell, y, 0))
+      / (coord->dx()(guard, y, 0) + coord->dx()(cell, y, 0)) * coord->dy()(guard, y, 0);
+  const BoutReal q = 0.25 * (coefficient(guard, y, 0) + coefficient(cell, y, 0))
+                     * (coord->J()(guard, y, 0) * coord->g13()(guard, y, 0)
+                        + coord->J()(cell, y, 0) * coord->g13()(cell, y, 0));
+  const BoutReal sine =
+      2 * mode == mesh->LocalNz ? 0 : sin(2 * PI * mode / mesh->LocalNz);
+  const dcomplex t(0, 0.5 * q * coord->dy()(guard, y, 0) * sine);
+  // F_x = k*(f_b-f_g) + t*(f_b+f_g); this ghost relation sets AC F_x to zero.
+  return (k + t) / (k - t);
+}
+
+void FVLaplaceXZ::applyCoreACBoundary(Field3D& field) const {
+  if (!core_ac_flux_closed || !mesh->firstX() || !mesh->periodicY(mesh->xstart)) {
+    return;
+  }
+  const int cell = mesh->xstart, guard = cell - 1;
+  Array<dcomplex> spectrum(modes), guard_spectrum(modes);
+  for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+    bout::fft::rfft(&field(cell, y, 0), mesh->LocalNz, std::begin(spectrum));
+    bout::fft::rfft(&field(guard, y, 0), mesh->LocalNz, std::begin(guard_spectrum));
+    spectrum[0] = guard_spectrum[0];
+    for (int k = 1; k < modes; ++k) {
+      spectrum[k] *= coreACMultiplier(y, k);
+    }
+    bout::fft::irfft(std::begin(spectrum), mesh->LocalNz, &field(guard, y, 0));
+    for (int x = 0; x < guard; ++x) {
+      for (int z = 0; z < mesh->LocalNz; ++z) {
+        field(x, y, z) = field(guard, y, z);
+      }
+    }
   }
 }
 
@@ -147,7 +189,9 @@ void FVLaplaceXZ::assemble() {
                      + 0.5 * derivative * qm * (dy - dym);
         dcomplex c = kp + derivative * qp * dy;
         if (!mesh->periodicX && mesh->firstX() && row == 0) {
-          b += guardSign(inner_flags, k) * a;
+          b += core_ac_flux_closed && mesh->periodicY(mesh->xstart) && k > 0
+                   ? coreACMultiplier(y, k) * a
+                   : guardSign(inner_flags, k) * a;
           a = 0;
         }
         if (!mesh->periodicX && mesh->lastX() && row == nx - 1) {
@@ -188,7 +232,11 @@ void FVLaplaceXZ::applyBoundary(Field3D& field) const {
     for (int y = mesh->ystart; y <= mesh->yend; ++y) {
       bout::fft::rfft(&field(x, y, 0), mesh->LocalNz, std::begin(spectrum));
       for (int k = 0; k < modes; ++k) {
-        spectrum[k] *= guardSign(flags, k);
+        if (side == 0 && core_ac_flux_closed && mesh->periodicY(mesh->xstart) && k > 0) {
+          spectrum[k] *= coreACMultiplier(y, k);
+        } else {
+          spectrum[k] *= guardSign(flags, k);
+        }
       }
       bout::fft::irfft(std::begin(spectrum), mesh->LocalNz, &field(guard, y, 0));
       for (int layer = 2; layer <= (side == 0 ? mesh->xstart : mesh->LocalNx - 1 - x);

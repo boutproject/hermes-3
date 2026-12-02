@@ -810,6 +810,28 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
                           .doc("Radial wall model: fixed, free_slip, no_slip, "
                                "no_slip_core_average or no_slip_core_zero_current")
                           .withDefault(RadialBoundary::fixed);
+  core_psi_wall = options["core_psi_wall"]
+                      .doc("Core pressure-potential wall: neumann or surface_mean_dc")
+                      .withDefault(bout::ion_energy::CorePsiWall::neumann);
+  core_diamagnetic_face = options["core_diamagnetic_face"]
+                              .doc("Core diamagnetic current face: open or surface_mean")
+                              .withDefault(bout::ion_energy::CoreDiamagneticFace::open);
+  core_reynolds_ac = options["core_reynolds_ac"]
+                         .doc("Core Reynolds AC current: open or closed")
+                         .withDefault(bout::ion_energy::CoreReynoldsAC::open);
+  const bool hybrid_option =
+      core_psi_wall != bout::ion_energy::CorePsiWall::neumann
+      || core_diamagnetic_face != bout::ion_energy::CoreDiamagneticFace::open
+      || core_reynolds_ac != bout::ion_energy::CoreReynoldsAC::open;
+  if (hybrid_option && radial_model.mode != RadialBoundary::no_slip_core_average
+      && radial_model.mode != RadialBoundary::no_slip_core_zero_current) {
+    throw BoutException("Core wall options require no_slip_core_average or "
+                        "no_slip_core_zero_current");
+  }
+  if (mesh->LocalNz != mesh->GlobalNz || mesh->zstart != 0
+      || mesh->zend != mesh->LocalNz - 1) {
+    throw BoutException("Ion-energy wall means require complete local Z lines");
+  }
   core_wall_owner = radial_model.walls && mesh->firstX() && mesh->periodicY(mesh->xstart);
   uniform_core_wall = radial_model.mode == RadialBoundary::no_slip_core_average
                       || radial_model.mode == RadialBoundary::no_slip_core_zero_current;
@@ -1035,6 +1057,7 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
   Curlb_B.z *= SQ(Lnorm);
 
   Curlb_B *= 2. / coord->Bxy();
+  initialiseCoreGeometry();
 
   diagnose =
       options["diagnose"].doc("Output additional diagnostics?").withDefault<bool>(false);
@@ -1134,7 +1157,7 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
   Pi_sum = floor((2. / 3) * (Eion - ion_KE_parallel - ion_KE_perp_guess), 0.0);
   bout::ion_energy::applyNeumannPressureBoundary(Pi_sum);
   psi = pressure_weight * Pi_sum;
-  bout::ion_energy::applyNeumannPressureBoundary(psi);
+  applyPsiBoundary();
   BoutReal vort_tolerance;
   BoutReal moment_threshold = 0.0;
   if (phi_relaxation_adaptive) {
@@ -1231,7 +1254,7 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
 
       bout::ion_energy::applyNeumannPressureBoundary(Pi_sum);
       psi = pressure_weight * Pi_sum;
-      bout::ion_energy::applyNeumannPressureBoundary(psi);
+      applyPsiBoundary();
       // Pressure recovery changes the split into phi and psi, while the
       // interior total potential used for this pass's kinetic energy is held.
       phi = Phi - psi;
@@ -1348,8 +1371,16 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
   // Reynolds stress
 
   const Field3D Phi = phi + psi;
-  const auto reynolds = bout::ion_energy::reynoldsFaces(
-      Field3D{boussinesq_coeff}, vorticity, phi, psi, reynolds_coefficients);
+  auto reynolds = bout::ion_energy::reynoldsFaces(Field3D{boussinesq_coeff}, vorticity,
+                                                  phi, psi, reynolds_coefficients);
+  if (core_wall_owner && core_reynolds_ac == bout::ion_energy::CoreReynoldsAC::closed) {
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      const BoutReal dc = meanZ(reynolds.x, mesh->xstart - 1, y);
+      for (int z = 0; z < mesh->LocalNz; ++z) {
+        reynolds.x(mesh->xstart - 1, y, z) = dc;
+      }
+    }
+  }
   DivJReynolds = -bout::ion_energy::divergence(reynolds);
   if (poloidal_flows) {
     DivJReynolds -= Div_n_bxGrad_f_B_XPPM(vorticity, phi, false, true)
@@ -1369,7 +1400,17 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
   // Ion diamagnetic current
   const Vector3D Jdia_i = Pi_sum * Curlb_B;
 
-  DivJdia = Div(Jdia_e + Jdia_i);
+  updateCorePressureMeans(Pe);
+  diamagnetic_phi = copy(phi);
+  diamagnetic_psi = copy(psi);
+  const bool averaged_face =
+      core_diamagnetic_face == bout::ion_energy::CoreDiamagneticFace::surface_mean;
+  diamagnetic_boundaries[0] = std::make_unique<bout::ion_energy::DiamagneticBoundary>(
+      Jdia_e, Curlb_B, averaged_face, core_pressure_means[0]);
+  diamagnetic_boundaries[1] = std::make_unique<bout::ion_energy::DiamagneticBoundary>(
+      Jdia_i, Curlb_B, averaged_face, core_pressure_means[1]);
+  DivJdia = diamagnetic_boundaries[1]->correctDivergence(
+      diamagnetic_boundaries[0]->correctDivergence(Div(Jdia_e + Jdia_i)));
   // Div(Vector3D) uses centred differences of J times contravariant current.
   // Its X-face flux is the arithmetic mean of those cell products.
   Vector3D Jdia = Jdia_e + Jdia_i;
@@ -1387,12 +1428,22 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
       }
     }
   }
-  const Field3D DivJdia_e = Div(Jdia_e);
+  if (core_wall_owner && averaged_face) {
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      for (int z = 0; z < mesh->LocalNz; ++z) {
+        diamagnetic_x(mesh->xstart - 1, y, z) =
+            diamagnetic_boundaries[0]->radialFlux()(mesh->xstart - 1, y, z)
+            + diamagnetic_boundaries[1]->radialFlux()(mesh->xstart - 1, y, z);
+      }
+    }
+  }
+  const Field3D DivJdia_e = diamagnetic_boundaries[0]->correctDivergence(Div(Jdia_e));
 
   // Diamagnetic electrical terms belong to recovery. Parallel electrical
   // terms require boundary-conditioned momentum and potential in finally().
-  DivEdiamagnetic = Div(phi * Jdia_i);
-  electron_diamagnetic_power = DomainBalance::integral(Div(phi * Jdia_e));
+  DivEdiamagnetic = diamagnetic_boundaries[1]->energyDivergence(phi);
+  electron_diamagnetic_power =
+      DomainBalance::integral(diamagnetic_boundaries[0]->energyDivergence(phi));
   DivEelectric = DivEdiamagnetic;
 
   //////////////////////////////////////////////////////////
@@ -1407,7 +1458,7 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
   // Parallel electrical work is already in the electron momentum equation.
   phi_Div_Jdia_e = phi * DivJdia_e;
   phi_Div_Je = phi_Div_Jdia_e;
-  electron_exb_work = -(Jdia_e * Grad(phi));
+  electron_exb_work = -diamagnetic_boundaries[0]->gradientWork(phi);
   add(electrons["energy_source"], electron_exb_work);
 
   //////////////////////////////////////////////////////////
@@ -1619,6 +1670,7 @@ void EvolveVorticityIonEnergy::calculateViscosity() {
 
 void EvolveVorticityIonEnergy::outputVars(Options& state) {
   outputCoreWallState(state);
+  outputCoreHybridState(state);
   for (const auto& [name, value] :
        {std::pair{"ion_phi_relaxation_alpha", phi_relaxation_alpha},
         std::pair{"ion_phi_relaxation_lambda", phi_relaxation_lambda},
@@ -1917,6 +1969,226 @@ void EvolveVorticityIonEnergy::outputVars(Options& state) {
     set_with_attrs(
         state["Eion_src"], Eion_src,
         {{"time_dimension", "t"}, {"units", "W m^-3"}, {"conversion", Pnorm * Omega_ci}});
+  }
+}
+
+void EvolveVorticityIonEnergy::validateDiamagneticBoundaryGeometry() const {
+  auto& mesh_options = Options::root()["mesh"];
+  const auto fallback = mesh_options["diff"]["first"].withDefault(std::string{"C2"});
+  for (const auto* direction : {"ddx", "ddy"}) {
+    if (uppercase(mesh_options[direction]["first"].withDefault(fallback)) != "C2") {
+      throw BoutException(
+          "Modified diamagnetic boundary faces require C2 X/Y derivatives");
+    }
+  }
+  const auto transform =
+      mesh_options["paralleltransform"]["type"].withDefault(std::string{"identity"});
+  if ((transform != "identity" && transform != "shifted") || mesh->IncIntShear) {
+    throw BoutException("Modified diamagnetic boundary faces require identity or "
+                        "shifted parallel coordinates without integrated X shear");
+  }
+  validateFVLaplaceXZ(Field3D{boussinesq_coeff});
+  const auto* coord = mesh->getCoordinates();
+  int invalid = 0;
+  const auto unequal = [](BoutReal a, BoutReal b) {
+    return !std::isfinite(a) || !std::isfinite(b)
+           || std::abs(a - b) > 64 * std::numeric_limits<BoutReal>::epsilon()
+                                    * std::max(std::abs(a), std::abs(b));
+  };
+  for (int x = mesh->xstart; x <= mesh->xend; ++x) {
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      const auto qx = [&](int jx) {
+        return coord->dy()(jx, y, 0) * coord->dz()(jx, y, 0);
+      };
+      const auto qy = [&](int jy) {
+        return coord->dx()(x, jy, 0) * coord->dz()(x, jy, 0);
+      };
+      invalid |= unequal(qx(x), qx(x + 1)) || unequal(qx(x), qx(x - 1))
+                 || unequal(qy(y), qy(y + 1)) || unequal(qy(y), qy(y - 1));
+    }
+  }
+  MPI_Allreduce(MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, BoutComm::get());
+  if (invalid) {
+    throw BoutException("Centered diamagnetic SBP requires dy*dz constant along X "
+                        "and dx*dz constant along Y");
+  }
+}
+
+void EvolveVorticityIonEnergy::initialiseCoreGeometry() {
+  if (core_psi_wall != bout::ion_energy::CorePsiWall::neumann
+      || core_diamagnetic_face != bout::ion_energy::CoreDiamagneticFace::open
+      || core_reynolds_ac != bout::ion_energy::CoreReynoldsAC::open) {
+    validateDiamagneticBoundaryGeometry();
+  }
+  std::array<BoutReal, 3> geometry{};
+  if (core_wall_owner) {
+    const auto* coord = mesh->getCoordinates();
+    const int cell = mesh->xstart, guard = cell - 1;
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      for (int z = 0; z < mesh->LocalNz; ++z) {
+        geometry[0] += bout::ion_energy::radialWallArea(*coord, cell, guard, y, z);
+        const BoutReal flux = 0.5
+                              * (coord->J()(cell, y, z) * Curlb_B.x(cell, y, z)
+                                 + coord->J()(guard, y, z) * Curlb_B.x(guard, y, z))
+                              * coord->dy()(cell, y, z) * coord->dz()(cell, y, z);
+        geometry[1] += flux;
+        geometry[2] += std::abs(flux);
+      }
+    }
+    MPI_Allreduce(MPI_IN_PLACE, geometry.data(), 3, MPI_DOUBLE, MPI_SUM,
+                  mesh->getYcomm(0));
+    core_area = geometry[0];
+  }
+  int invalid =
+      core_wall_owner
+      && (!(core_area > 0) || !std::isfinite(core_area)
+          || (core_diamagnetic_face == bout::ion_energy::CoreDiamagneticFace::surface_mean
+              && (!std::isfinite(geometry[1])
+                  || std::abs(geometry[1]) > 1e-10 * geometry[2])));
+  MPI_Allreduce(MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, BoutComm::get());
+  if (invalid) {
+    throw BoutException("Core surface-mean current requires finite positive face "
+                        "area and zero integrated curvature flux (relative 1e-10)");
+  }
+  std::array<BoutReal, 2> curvature{};
+  if (core_wall_owner) {
+    int rank;
+    MPI_Comm_rank(mesh->getYcomm(0), &rank);
+    if (rank == 0) {
+      curvature = {geometry[1], geometry[2]};
+    }
+  }
+  MPI_Allreduce(MPI_IN_PLACE, curvature.data(), 2, MPI_DOUBLE, MPI_SUM, BoutComm::get());
+  output.write("Core curvature face flux relative net: {:e}\n",
+               curvature[1] > 0 ? curvature[0] / curvature[1] : 0.0);
+}
+
+void EvolveVorticityIonEnergy::applyPsiBoundary() {
+  bout::ion_energy::applyNeumannPressureBoundary(psi);
+  if (!core_wall_owner
+      || core_psi_wall != bout::ion_energy::CorePsiWall::surface_mean_dc) {
+    return;
+  }
+  const auto* coord = mesh->getCoordinates();
+  BoutReal weighted = 0.0;
+  for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+    for (int z = 0; z < mesh->LocalNz; ++z) {
+      weighted +=
+          bout::ion_energy::radialWallArea(*coord, mesh->xstart, mesh->xstart - 1, y, z)
+          * psi(mesh->xstart, y, z);
+    }
+  }
+  MPI_Allreduce(MPI_IN_PLACE, &weighted, 1, MPI_DOUBLE, MPI_SUM, mesh->getYcomm(0));
+  const BoutReal mean = weighted / core_area;
+  for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+    const BoutReal shift = 2 * (mean - meanZ(psi, mesh->xstart, y));
+    for (int x = 0; x < mesh->xstart; ++x) {
+      for (int z = 0; z < mesh->LocalNz; ++z) {
+        psi(x, y, z) = psi(mesh->xstart, y, z) + shift;
+      }
+    }
+  }
+}
+
+void EvolveVorticityIonEnergy::updateCorePressureMeans(const Field3D& Pe) {
+  core_pressure_means = {};
+  if (!core_wall_owner) {
+    return;
+  }
+  const auto* coord = mesh->getCoordinates();
+  for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+    for (int z = 0; z < mesh->LocalNz; ++z) {
+      const BoutReal area =
+          bout::ion_energy::radialWallArea(*coord, mesh->xstart, mesh->xstart - 1, y, z);
+      core_pressure_means[0] += area * Pe(mesh->xstart, y, z);
+      core_pressure_means[1] += area * Pi_sum(mesh->xstart, y, z);
+    }
+  }
+  MPI_Allreduce(MPI_IN_PLACE, core_pressure_means.data(), 2, MPI_DOUBLE, MPI_SUM,
+                mesh->getYcomm(0));
+  for (auto& mean : core_pressure_means) {
+    mean /= core_area;
+  }
+}
+
+void EvolveVorticityIonEnergy::outputCoreHybridState(Options& output) const {
+  if (!have_solution) {
+    return;
+  }
+  const Field3D Phi = phi + psi;
+  const auto* coord = phi.getCoordinates();
+  const auto flux = bout::ion_energy::perpendicularFaces(Field3D{boussinesq_coeff}, Phi);
+  std::array<BoutReal, 5> sums{};
+  if (core_wall_owner) {
+    const int cell = mesh->xstart, guard = cell - 1;
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      for (int z = 0; z < mesh->LocalNz; ++z) {
+        const BoutReal area = bout::ion_energy::radialWallArea(*coord, cell, guard, y, z);
+        sums[0] += area;
+        sums[1] += area * psi(cell, y, z);
+        sums[2] += area * core_pressure_means[0];
+        sums[3] += area * core_pressure_means[1];
+        sums[4] += 0.25 * (Phi(cell, y, z) - Phi(guard, y, z)) * flux.x(guard, y, z);
+      }
+    }
+  }
+  MPI_Allreduce(MPI_IN_PLACE, sums.data(), 5, MPI_DOUBLE, MPI_SUM, BoutComm::get());
+  const BoutReal mean = sums[0] > 0 ? sums[1] / sums[0] : 0;
+  BoutReal spread = 0;
+  if (core_wall_owner) {
+    for (int y = mesh->ystart; y <= mesh->yend; ++y) {
+      spread = std::max(
+          spread,
+          std::abs(0.5 * (meanZ(psi, mesh->xstart, y) + meanZ(psi, mesh->xstart - 1, y))
+                   - mean));
+    }
+  }
+  MPI_Allreduce(MPI_IN_PLACE, &spread, 1, MPI_DOUBLE, MPI_MAX, BoutComm::get());
+  const BoutReal Tnorm = get<BoutReal>(output["Tnorm"]);
+  const BoutReal Pnorm = SI::qe * Tnorm * get<BoutReal>(output["Nnorm"]);
+  const BoutReal volume = pow(get<BoutReal>(output["rho_s0"]), 3);
+  for (const auto& [name, value, units, conversion] :
+       {std::tuple{"ion_core_psi_surface_mean", mean, "V", Tnorm},
+        std::tuple{"ion_core_psi_wall_dc_spread", spread, "V", Tnorm},
+        std::tuple{"ion_core_pressure_mean_e", sums[0] > 0 ? sums[2] / sums[0] : 0, "Pa",
+                   Pnorm},
+        std::tuple{"ion_core_pressure_mean_i", sums[0] > 0 ? sums[3] / sums[0] : 0, "Pa",
+                   Pnorm},
+        std::tuple{"ion_core_wall_KE_perp", sums[4], "J", Pnorm * volume}}) {
+    set_with_attrs(output[name], value,
+                   {{"time_dimension", "t"},
+                    {"units", units},
+                    {"conversion", conversion},
+                    {"source", "ion_energy"}});
+  }
+  std::array<BoutReal, 12> residuals{};
+  // These guards are the ones used for diamagnetic work, before sheath updates.
+  const std::array<Field3D, 3> potentials{diamagnetic_phi, diamagnetic_psi,
+                                          diamagnetic_phi + diamagnetic_psi};
+  for (size_t group = 0; group < 2; ++group) {
+    for (size_t pot = 0; pot < 3; ++pot) {
+      const auto values = diamagnetic_boundaries[group]->sbpResidual(potentials[pot]);
+      residuals[6 * group + 2 * pot] = values[0];
+      residuals[6 * group + 2 * pot + 1] = values[1];
+    }
+  }
+  MPI_Allreduce(MPI_IN_PLACE, residuals.data(), 12, MPI_DOUBLE, MPI_SUM, BoutComm::get());
+  const std::array<const char*, 2> groups{"e", "i"};
+  const std::array<const char*, 3> names{"phi", "psi", "Phi"};
+  for (size_t group = 0; group < 2; ++group) {
+    for (size_t pot = 0; pot < 3; ++pot) {
+      for (size_t term = 0; term < 2; ++term) {
+        set_with_attrs(
+            output[std::string{term == 0 ? "diamagnetic_sbp_residual_"
+                                         : "diamagnetic_sbp_scale_"}
+                   + groups[group] + "_" + names[pot]],
+            residuals[6 * group + 2 * pot + term],
+            {{"time_dimension", "t"},
+             {"units", "W"},
+             {"conversion", Pnorm * volume * get<BoutReal>(output["Omega_ci"])},
+             {"source", "ion_energy"}});
+      }
+    }
   }
 }
 

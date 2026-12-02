@@ -120,6 +120,15 @@ PolarisationDrift::PolarisationDrift(std::string name, Options& alloptions,
     }
     core_zero_current =
         have_core && radial_model.mode == RadialBoundary::no_slip_core_zero_current;
+    core_ac_flux_closed =
+        have_core
+        && ion["core_psi_wall"].withDefault(bout::ion_energy::CorePsiWall::neumann)
+               == bout::ion_energy::CorePsiWall::surface_mean_dc
+        && ion["core_diamagnetic_face"].withDefault(
+               bout::ion_energy::CoreDiamagneticFace::open)
+               == bout::ion_energy::CoreDiamagneticFace::surface_mean
+        && ion["core_reynolds_ac"].withDefault(bout::ion_energy::CoreReynoldsAC::open)
+               == bout::ion_energy::CoreReynoldsAC::closed;
     radial_model.chi_ac =
         options["polarisation_ac_boundary"]
             .doc("Auxiliary AC wall condition: neumann (default) or dirichlet; "
@@ -140,8 +149,9 @@ PolarisationDrift::PolarisationDrift(std::string name, Options& alloptions,
     if (chi_solver != "spectral" && chi_solver != "fv") {
       throw BoutException("chi_solver must be spectral or fv");
     }
-    if (core_zero_current && chi_solver != "fv") {
-      throw BoutException("no_slip_core_zero_current requires chi_solver=fv");
+    if ((core_zero_current || core_ac_flux_closed) && chi_solver != "fv") {
+      throw BoutException(
+          "Core zero-current or normal AC closure requires chi_solver=fv");
     }
     output.write("polarisation_drift: chi_solver={}\n", chi_solver);
     polarisation_corrections =
@@ -190,8 +200,9 @@ PolarisationDrift::PolarisationDrift(std::string name, Options& alloptions,
     }
     if (chi_solver == "fv") {
       boussinesq_coeff = average_atomic_mass / SQ(mesh->getCoordinates()->Bxy());
-      chiFVSolver = std::make_unique<FVLaplaceXZ>(
-          Field3D{boussinesq_coeff}, radial_model.chi_flags, radial_model.chi_flags);
+      chiFVSolver =
+          std::make_unique<FVLaplaceXZ>(Field3D{boussinesq_coeff}, radial_model.chi_flags,
+                                        radial_model.chi_flags, core_ac_flux_closed);
     } else {
       phiSolver = Laplacian::create(&laplacian);
       if (radial_model.walls) {
@@ -754,6 +765,15 @@ void PolarisationDrift::initialiseCoreResponse() {
   }
 }
 
+void PolarisationDrift::applyChiBoundary(Field3D& field) const {
+  bout::ion_energy::applyPolarisationBoundary(
+      field, radial_model.chi_ac, radial_model.walls ? &wall_rate_inner : nullptr,
+      radial_model.walls ? &wall_rate_outer : nullptr);
+  if (core_ac_flux_closed) {
+    chiFVSolver->applyCoreACBoundary(field);
+  }
+}
+
 void PolarisationDrift::solveConservativePotential(const Field3D& rhs,
                                                    const Field3D& surviving_current) {
   if (mesh->periodicX) {
@@ -797,17 +817,13 @@ void PolarisationDrift::solveConservativePotential(const Field3D& rhs,
     chi = zeroFrom(rhs);
     for (int refinement = 0; refinement <= polarisation_corrections; ++refinement) {
       mesh->communicate(chi);
-      bout::ion_energy::applyPolarisationBoundary(
-          chi, radial_model.chi_ac, radial_model.walls ? &wall_rate_inner : nullptr,
-          radial_model.walls ? &wall_rate_outer : nullptr);
+      applyChiBoundary(chi);
       const auto residual =
           rhs - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, chi);
       chi += chiFVSolver->solve(residual, &rhs);
     }
     mesh->communicate(chi);
-    bout::ion_energy::applyPolarisationBoundary(
-        chi, radial_model.chi_ac, radial_model.walls ? &wall_rate_inner : nullptr,
-        radial_model.walls ? &wall_rate_outer : nullptr);
+    applyChiBoundary(chi);
   } else {
     const BoutReal tolerance = chi_atol + chi_rtol * max(abs(surviving_current), true);
     LaggedMax<1> convergence;
@@ -817,9 +833,7 @@ void PolarisationDrift::solveConservativePotential(const Field3D& rhs,
     chi_iterations = 0;
     const auto apply_boundary = [&]() {
       mesh->communicate(chi);
-      bout::ion_energy::applyPolarisationBoundary(
-          chi, radial_model.chi_ac, radial_model.walls ? &wall_rate_inner : nullptr,
-          radial_model.walls ? &wall_rate_outer : nullptr);
+      applyChiBoundary(chi);
     };
     try {
       apply_boundary();
@@ -992,8 +1006,7 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
     }
     set(fields["ion_wall_rate"], updated_rates);
     mesh->communicate(chi);
-    bout::ion_energy::applyPolarisationBoundary(chi, radial_model.chi_ac,
-                                                &wall_rate_inner, &wall_rate_outer);
+    applyChiBoundary(chi);
     auxiliary_residual =
         current_rhs - bout::ion_energy::Div_a_Grad_perp_XZ(boussinesq_coeff, chi);
     chi_residual = max(abs(auxiliary_residual), false);
@@ -1003,6 +1016,12 @@ void PolarisationDrift::transformConservative(GuardedOptions& state) {
   // Use the same geometric chi currents as the residual, including wall faces.
   const auto chi_faces = bout::ion_energy::perpendicularFaces(boussinesq_coeff, chi);
   polarisation_flux = {-reynolds.x - chi_faces.x, -reynolds.z - chi_faces.z};
+  wall_currents = bout::ion_energy::radialWallFaceFluxes(
+      -chi_faces.x, -reynolds.x, optional_faces("ion_viscous_x"),
+      optional_faces("ion_diamagnetic_x"));
+  wall_phi = copy(phi);
+  wall_psi = copy(psi);
+  wall_slice_source = current_rhs + bout::ion_energy::divergence(reynolds);
   const auto xDonor = [&](int x, int y, int z) {
     if (!mesh->periodicX && x == mesh->xstart - 1 && mesh->firstX()) {
       return x + 1;
@@ -1348,6 +1367,10 @@ void PolarisationDrift::outputConservative(Options& state) {
     chi_residual_max = residuals[1];
   }
   balance.output(state, "polarisation_drift", diagnose);
+  if (!wall_currents.empty()) {
+    bout::ion_energy::outputRadialWallCurrents(state, wall_currents, wall_phi, wall_psi,
+                                               wall_slice_source, diagnose);
+  }
   const auto Nnorm = get<BoutReal>(state["Nnorm"]);
   const auto Tnorm = get<BoutReal>(state["Tnorm"]);
   const auto Omega_ci = get<BoutReal>(state["Omega_ci"]);
