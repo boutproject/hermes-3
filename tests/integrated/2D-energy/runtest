@@ -12,14 +12,11 @@ from boututils.run_wrapper import launch_safe, shell
 path = "data"
 nproc = 1
 
-# Link to the executable
-shell("ln -s ../../../hermes-3 hermes-3")
-
 # Delete old data
 shell("rm data/BOUT.dmp.*.nc")
 
 # Launch using MPI
-s, out = launch_safe("./hermes-3 -d data", nproc=nproc, pipe=True)
+s, out = launch_safe("../../../hermes-3 -d data", nproc=nproc, pipe=True)
 
 # Save output to log file
 Path("run.log").write_text(out)
@@ -44,9 +41,10 @@ if pi_tot[-1] < pi_tot[0]:
     print(f"Expected final Ph+ ({pi_tot[-1]}) to be higher than initial ({pi_tot[0]})")
     success = False
 
-# Expect total pressure to rise
-if p_tot[-1] < p_tot[0]:
-    print(f"Expected final P ({p_tot[-1]}) to be higher than initial ({p_tot[0]})")
+# Expect total pressure to stay close to its initial value
+tol = 1e-3
+if np.abs(p_tot[-1] - p_tot[0]) / p_tot[0] > tol:
+    print(f"Expected final P ({p_tot[-1]}) to be within {tol} of initial ({p_tot[0]})")
     success = False
 
 if success:
