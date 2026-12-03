@@ -301,7 +301,17 @@ void EvolveMomentum::finally(const Options& state) {
   NV = NV_solver;
 }
 
+const PreconditionedMomentum& EvolveMomentum::trackPreconMomentum() {
+  if (!coupled_momentum) {
+    coupled_momentum.emplace(ddt(NV));
+  }
+  return *coupled_momentum;
+}
+
 void EvolveMomentum::precon(const Options& state, BoutReal gamma) {
+  if (coupled_momentum) {
+    coupled_momentum->viscosity_inverse = nullptr;
+  }
   // First, check whether the relevant viscosity component has set eta_par.
   // If it hasn't (i.e. if the input file does not include viscosity in the model,
   // or it does but precondition=false), this precon function will exit immediately.
@@ -375,6 +385,12 @@ void EvolveMomentum::precon(const Options& state, BoutReal gamma) {
   // Use the local density (i.e. non-toroidally averaged) to reconstruct
   // the approximate residual
   ddt(NV) = (AA * N / sqrtB) * viscosity_inverse->solve(rhs);
+  if (coupled_momentum) {
+    coupled_momentum->viscosity_inverse = viscosity_inverse.get();
+    coupled_momentum->mass = A;
+    coupled_momentum->diffusion = Bcoef;
+    coupled_momentum->sheath_diagonal = A_sh;
+  }
 }
 
 Field3D EvolveMomentum::sheathClosure(const Options& species, const Field3D& V) const {

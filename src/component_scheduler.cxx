@@ -19,6 +19,7 @@
 #include "../include/component.hxx"
 #include "../include/component_scheduler.hxx"
 #include "../include/permissions.hxx"
+#include "../include/vorticity.hxx"
 
 namespace {
 
@@ -622,6 +623,11 @@ ComponentScheduler::ComponentScheduler(Options& scheduler_options,
 
   if (autosort) {
     ::sortComponents(components);
+  }
+  for (auto& component : components) {
+    if (auto* vorticity = dynamic_cast<Vorticity*>(component.get())) {
+      vorticity->bindPreconMomentum(components);
+    }
   }
   printComponents(components);
 }

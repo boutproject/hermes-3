@@ -4,13 +4,27 @@
 
 #include "component.hxx"
 
+#include <bout/field2d.hxx>
+#include <bout/field3d.hxx>
 #include <bout/invert_pardiv.hxx>
 
 #include <memory>
+#include <optional>
+#include <string>
+
+/// Viscosity-preconditioned NV residual and the coefficients used to obtain it.
+struct PreconditionedMomentum {
+  explicit PreconditionedMomentum(Field3D& residual) : residual(residual) {}
+  Field3D& residual;
+  InvertParDiv* viscosity_inverse{nullptr}; ///< Null for the identity momentum block
+  Field2D mass, diffusion, sheath_diagonal; ///< InvertParDiv coefficients
+};
 
 /// Evolve parallel momentum
 struct EvolveMomentum : public NamedComponent<EvolveMomentum> {
   EvolveMomentum(std::string name, Options& options, Solver* solver);
+
+  const PreconditionedMomentum& trackPreconMomentum();
 
   /// Calculate ddt(NV).
   ///
@@ -63,6 +77,7 @@ private:
   bool fix_momentum_boundary_flux; ///< Fix momentum flux to boundary condition?
 
   std::unique_ptr<InvertParDiv> viscosity_inverse;
+  std::optional<PreconditionedMomentum> coupled_momentum;
 
   /// Specific target guard cell closure for the viscosity preconditioner (if used)
   Field3D sheathClosure(const Options& species, const Field3D& V) const;

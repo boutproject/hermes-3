@@ -123,6 +123,7 @@ set(HERMES_SOURCES
     src/species_parser.cxx
     src/fieldline_geometry.cxx
     src/transform.cxx
+    src/vorticity_precon.cxx
     src/vorticity.cxx
     include/adas_reaction.hxx
     include/adas_carbon.hxx

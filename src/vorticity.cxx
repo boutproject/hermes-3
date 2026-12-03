@@ -177,6 +177,12 @@ Vorticity::Vorticity(std::string name, Options& alloptions, Solver* solver)
                             .doc("Damp vorticity at the core boundary?")
                             .withDefault<bool>(false);
 
+  if (options["precondition_n0"]
+          .doc("Precondition axisymmetric vorticity and parallel momentum with CoupledXY")
+          .withDefault(false)) {
+    n0_solver.emplace(options);
+  }
+
   // Add phi to restart files so that the value in the boundaries
   // is restored on restart. This is done even when phi is not evolving,
   // so that phi can be saved and re-loaded
