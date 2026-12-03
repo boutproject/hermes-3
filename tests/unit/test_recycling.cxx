@@ -132,3 +132,111 @@ TEST_F(RecyclingTest, TargetPumpSource) {
     }
   }
 }
+
+namespace {
+/// Options and state for the dilution heating tests: d+ flows out of the upper
+/// targets and recycles into d, whose parallel velocity varies along y
+Options dilutionOptions(bool heating, bool set_flag = true) {
+  Options options;
+  options["units"]["eV"] = 1.0;
+  options["test"]["species"] = "d+";
+  options["d+"]["recycle_as"] = "d";
+  options["d+"]["target_recycle"] = true;
+  options["d+"]["diagnose"] = true;
+  if (set_flag) {
+    options["d+"]["recycle_dilution_heating"] = heating;
+  }
+  return options;
+}
+
+Options dilutionState() {
+  Options field_options;
+  auto make = [&](const std::string& expr) {
+    return FieldFactory::get()->create3D(expr, &field_options, bout::globals::mesh);
+  };
+  Options state;
+  state["species"]["d+"]["AA"] = 2.0;
+  state["species"]["d+"]["density"] = 1.0;
+  state["species"]["d+"]["velocity"] = 1.0;
+  state["species"]["d+"]["temperature"] = 1.0;
+  state["species"]["d+"]["pressure"] = 1.0;
+
+  state["species"]["d"]["AA"] = 2.0;
+  state["species"]["d"]["density"] = 1.0;
+  state["species"]["d"]["velocity"] = make("0.4 + 0.3*y");
+  state["species"]["d"]["temperature"] = 1.0;
+  state["species"]["d"]["pressure"] = 1.0;
+  return state;
+}
+} // namespace
+
+// Flag off (explicitly or by default) must not change anything
+TEST_F(RecyclingTest, DilutionHeatingOffIsBitIdentical) {
+  Options state_default = dilutionState();
+  Options state_off = dilutionState();
+
+  Options options_default = dilutionOptions(false, false);
+  Recycling component_default("test", options_default, nullptr);
+  component_default.declareAllSpecies({"d+", "d"});
+  component_default.transform(state_default);
+
+  Options options_off = dilutionOptions(false);
+  Recycling component_off("test", options_off, nullptr);
+  component_off.declareAllSpecies({"d+", "d"});
+  component_off.transform(state_off);
+
+  for (const std::string var : {"density_source", "energy_source"}) {
+    EXPECT_TRUE(IsFieldEqual(get<Field3D>(state_off["species"]["d"][var]),
+                             get<Field3D>(state_default["species"]["d"][var]),
+                             "RGN_NOBNDRY", 0.0))
+        << var;
+  }
+
+  Options outputs = {{"Tnorm", 1.0}, {"Nnorm", 1.0}, {"Omega_ci", 1.0}};
+  component_off.outputVars(outputs);
+  EXPECT_FALSE(outputs.isSet("Ed_target_recycle_ke"));
+}
+
+// Recycled atoms are born at rest: the neutral kinetic energy they dilute,
+// 1/2 m V^2 per atom, must go into the neutral energy source
+TEST_F(RecyclingTest, DilutionHeatingIsHalfMV2S) {
+  Options state_off = dilutionState();
+  Options state_on = dilutionState();
+
+  Options options_off = dilutionOptions(false);
+  Recycling component_off("test", options_off, nullptr);
+  component_off.declareAllSpecies({"d+", "d"});
+  component_off.transform(state_off);
+
+  Options options_on = dilutionOptions(true);
+  Recycling component_on("test", options_on, nullptr);
+  component_on.declareAllSpecies({"d+", "d"});
+  component_on.transform(state_on);
+
+  const Field3D Vn = get<Field3D>(state_on["species"]["d"]["velocity"]);
+  const Field3D density_source = get<Field3D>(state_on["species"]["d"]["density_source"]);
+  const Field3D energy_on = get<Field3D>(state_on["species"]["d"]["energy_source"]);
+  const Field3D energy_off = get<Field3D>(state_off["species"]["d"]["energy_source"]);
+
+  // The particle source does not change
+  EXPECT_TRUE(IsFieldEqual(density_source,
+                           get<Field3D>(state_off["species"]["d"]["density_source"]),
+                           "RGN_NOBNDRY", 0.0));
+
+  Options outputs = {{"Tnorm", 1.0}, {"Nnorm", 1.0}, {"Omega_ci", 1.0}};
+  component_on.outputVars(outputs);
+  ASSERT_TRUE(outputs.isSet("Ed_target_recycle_ke"));
+  const Field3D ke_channel = get<Field3D>(outputs["Ed_target_recycle_ke"]);
+
+  int ncells = 0;
+  BOUT_FOR_SERIAL(i, energy_on.getRegion("RGN_NOBNDRY")) {
+    const BoutReal expected = 0.5 * 2.0 * SQ(Vn[i]) * density_source[i];
+    EXPECT_NEAR(energy_on[i] - energy_off[i], expected, 1e-12) << i.x() << " " << i.y();
+    EXPECT_NEAR(ke_channel[i], expected, 1e-12) << i.x() << " " << i.y();
+    if (density_source[i] > 0.0) {
+      ++ncells;
+    }
+  }
+  // Only the upper targets recycle here (d+ flows in +y), and they must be hit
+  EXPECT_GT(ncells, 0);
+}

@@ -159,6 +159,11 @@ Recycling::Recycling(std::string name, Options& alloptions, Solver*)
                         target_fast_recycle_fraction, pfr_fast_recycle_fraction,
                         sol_fast_recycle_fraction, target_fast_recycle_energy_factor,
                         sol_fast_recycle_energy_factor, pfr_fast_recycle_energy_factor});
+    channels.back().dilution_heating =
+        from_options["recycle_dilution_heating"]
+            .doc("Add the neutral kinetic energy the recycled atoms dilute, 1/2 m V^2 per "
+                 "atom, to the energy source of the recycled species?")
+            .withDefault<bool>(false);
     // FIXME: These are global settings, but are being overwritten by each particular
     // recycling channel
 
@@ -180,6 +185,12 @@ Recycling::Recycling(std::string name, Options& alloptions, Solver*)
                        .withDefault<bool>(false);
   }
 
+  for (const auto& channel : channels) {
+    if (channel.dilution_heating) {
+      setPermissions(readIfSet("species:{to}:velocity", Regions::Interior));
+      break;
+    }
+  }
   if (sol_recycle or pfr_recycle) {
     setPermissions(readIfSet("species:{from}:energy_flow_xlow"));
     setPermissions(readIfSet("species:{from}:particle_flow_xlow"));
@@ -231,6 +242,20 @@ void Recycling::transform_impl(GuardedOptions& state) {
 
     channel.pump_density_source = 0;
     channel.pump_energy_source = 0;
+
+    // Kinetic energy per atom of the species recycled into, 1/2 m V^2. Recycled atoms are
+    // born at rest: the density source adds no momentum, so they dilute the flow and this
+    // energy goes into heat (as for ionisation and recombination in izn_rec_reaction)
+    Field3D ke_per_atom;
+    if (channel.dilution_heating) {
+      ke_per_atom = zeroFrom(Nn);
+      if (IS_SET_NOBOUNDARY(species_to["velocity"])) {
+        const Field3D Vn = GET_NOBOUNDARY(Field3D, species_to["velocity"]);
+        ke_per_atom = 0.5 * AAn * SQ(Vn);
+      }
+      channel.target_recycle_ke_source = 0.0;
+      channel.wall_recycle_ke_source = 0.0;
+    }
 
     // Recycling at the divertor target plates
     if (target_recycle) {
@@ -332,6 +357,12 @@ void Recycling::transform_impl(GuardedOptions& state) {
 
           channel.target_recycle_energy_source[i] += recycle_energy_flow / volume;
           energy_source[i] += recycle_energy_flow / volume - pump_neutral_energy_sink;
+
+          if (channel.dilution_heating) {
+            const BoutReal ke_source = ke_per_atom[i] * recycle_particle_flow / volume;
+            channel.target_recycle_ke_source[i] += ke_source;
+            energy_source[i] += ke_source;
+          }
         }
       }
 
@@ -426,6 +457,12 @@ void Recycling::transform_impl(GuardedOptions& state) {
 
           channel.target_recycle_energy_source[i] += recycle_energy_flow / volume;
           energy_source[i] += recycle_energy_flow / volume - pump_neutral_energy_sink;
+
+          if (channel.dilution_heating) {
+            const BoutReal ke_source = ke_per_atom[i] * recycle_particle_flow / volume;
+            channel.target_recycle_ke_source[i] += ke_source;
+            energy_source[i] += ke_source;
+          }
         }
       }
     }
@@ -568,6 +605,13 @@ void Recycling::transform_impl(GuardedOptions& state) {
                 recycle_particle_flow / volume - pump_neutral_particle_sink;
             energy_source(mesh->xend, iy, iz) +=
                 recycle_energy_flow / volume - pump_neutral_energy_sink;
+
+            if (channel.dilution_heating) {
+              const BoutReal ke_source =
+                  ke_per_atom(mesh->xend, iy, iz) * recycle_particle_flow / volume;
+              channel.wall_recycle_ke_source(mesh->xend, iy, iz) += ke_source;
+              energy_source(mesh->xend, iy, iz) += ke_source;
+            }
           }
         }
       }
@@ -694,6 +738,13 @@ void Recycling::transform_impl(GuardedOptions& state) {
                   recycle_particle_flow / volume - pump_neutral_particle_sink;
               energy_source(mesh->xstart, iy, iz) +=
                   recycle_energy_flow / volume - pump_neutral_energy_sink;
+
+              if (channel.dilution_heating) {
+                const BoutReal ke_source =
+                    ke_per_atom(mesh->xstart, iy, iz) * recycle_particle_flow / volume;
+                channel.wall_recycle_ke_source(mesh->xstart, iy, iz) += ke_source;
+                energy_source(mesh->xstart, iy, iz) += ke_source;
+              }
             }
           }
         }
@@ -748,6 +799,20 @@ void Recycling::outputVars(Options& state) {
              {"long_name",
               std::string("Target recycling energy source of ") + channel.to},
              {"source", "recycling"}});
+
+        if (channel.dilution_heating) {
+          set_with_attrs(
+              state[{std::string("E") + channel.to + std::string("_target_recycle_ke")}],
+              channel.target_recycle_ke_source,
+              {{"time_dimension", "t"},
+               {"units", "W m^-3"},
+               {"conversion", Pnorm * Omega_ci},
+               {"standard_name", "energy source"},
+               {"long_name", std::string("Target recycling dilution heating of ")
+                                 + channel.to + " (1/2 m V^2 per recycled atom)"},
+               {"species", channel.to},
+               {"source", "recycling"}});
+        }
       }
 
       // Wall recycling
@@ -772,6 +837,20 @@ void Recycling::outputVars(Options& state) {
              {"standard_name", "energy source"},
              {"long_name", std::string("Wall recycling energy source of ") + channel.to},
              {"source", "recycling"}});
+
+        if (channel.dilution_heating) {
+          set_with_attrs(
+              state[{std::string("E") + channel.to + std::string("_wall_recycle_ke")}],
+              channel.wall_recycle_ke_source,
+              {{"time_dimension", "t"},
+               {"units", "W m^-3"},
+               {"conversion", Pnorm * Omega_ci},
+               {"standard_name", "energy source"},
+               {"long_name", std::string("Wall recycling dilution heating of ")
+                                 + channel.to + " (1/2 m V^2 per recycled atom)"},
+               {"species", channel.to},
+               {"source", "recycling"}});
+        }
       }
 
       // Neutral pump

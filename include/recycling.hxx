@@ -42,6 +42,11 @@ private:
     BoutReal target_fast_recycle_energy_factor, sol_fast_recycle_energy_factor,
         pfr_fast_recycle_energy_factor; ///< Fraction of energy retained by fast recycled
                                         ///< neutrals
+    /// Add the kinetic energy the recycled atoms dilute, 1/2 m V^2 per atom (V = the
+    /// velocity of the `to` species), to the `to` species energy source. The atoms are
+    /// born at rest and the density source adds no momentum, so without this the neutral
+    /// kinetic energy they dilute is lost from the total energy
+    bool dilution_heating{false};
 
     // Recycling particle and energy sources for the different sources of recycling
     // These sources are per-channel and added to the `to` species
@@ -53,6 +58,13 @@ private:
     Field3D wall_recycle_density_source = 0.0;
     /// Recycling energy source for pfr + sol recycling
     Field3D wall_recycle_energy_source = 0.0;
+    /// Dilution heating (see dilution_heating) at the targets. It goes into the `to`
+    /// species energy_source but not into target_recycle_energy_source, which post
+    /// processing treats as energy brought in from the wall. Output as
+    /// E<to>_target_recycle_ke
+    Field3D target_recycle_ke_source = 0.0;
+    /// Dilution heating at the sol + pfr walls. Output as E<to>_wall_recycle_ke
+    Field3D wall_recycle_ke_source = 0.0;
     /// Recycling density source for pump recycling
     Field3D pump_density_source = 0.0;
     /// Recycling energy source for pump recycling
@@ -98,6 +110,7 @@ private:
   ///     - density
   ///     - pressure
   ///     - temperature
+  ///     - velocity   (only if <from species>:recycle_dilution_heating and set)
   ///
   /// Outputs
   ///
