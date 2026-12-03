@@ -5,13 +5,20 @@
 nout = 10     # Number of output steps
 timestep = 1  # Output timestep, normalised ion cyclotron times [1/Omega_ci]
 
-MZ = 1       # Number of points in Z (toroidal) direction
+MZ = 81       # Number of points in Z (toroidal) direction
 
 zperiod = 5   # Fraction of a torus to simulate
+
+twistshift = true
 
 [mesh]
 
 file = "tokamak.nc"
+
+
+# This makes an xcoord that increases away from xsep in the PF region
+xsep = 18 / 64
+xcoord = is_periodic_y * x + (1 - is_periodic_y) * (abs(x - xsep) + xsep)
 
 extrapolate_y = false  # Can result in negative Jacobians in guard cells
 
@@ -37,19 +44,32 @@ Tnorm = 50   # Reference temperature [eV]
 
 normalise_metric = true   # Apply normalisation to metric tensor?
 
+diagnose_component_sources = false
+
+[sound_speed]
+electron_dynamics = true
+alfven_wave = true
+
 [evolve_vorticity_ion_energy]
 average_atomic_mass = 2   # Boussinesq approximation
-poloidal_flows = false    # Poloidal components of the Reynolds stress?
+poloidal_flows = true     # Poloidal components of the Reynolds stress?
 
 viscosity = 0.1           # Kinematic viscosity [m^2/s]
 phi_dissipation = true    # Parallel dissipation of phi
 
-radial_boundary = no_slip   # fixed, free_slip or no_slip
-phi_boundary_velocity = 1e3
+radial_boundary = no_slip_core_zero_current  # Zero net current through core boundary
+phi_boundary_velocity = 1e3           # Wall-relaxation speed in m/s
+core_psi_wall = surface_mean_dc       # Toroidal mean of psi uniform over the core wall
+core_diamagnetic_face = surface_mean  # Use core-surface mean pressures for the diamagnetic wall current
+core_reynolds_ac = closed             # Remove toroidal variations of Reynolds current through the core wall
+diamagnetic_target_current = closed   # Zero diamagnetic current at Y targets
 
 diagnose = false
 
 density_floor = 1e-7 # Used in Jpol partition between species
+
+phi_relaxation = adaptive
+phi_solver = fv
 phi_atol = 0.001   # Potential phi absolute tolerance
 phi_rtol = 1e-5   # Potential phi relative tolerance
 vort_atol = 1e-10  # Vorticity FV reconstruction residual
@@ -66,11 +86,22 @@ function = 0
 
 [polarisation_drift]
 implementation = conservative
-polarisation_corrections = 2
+chi_solver = fv
+polarisation_ac_boundary = neumann # Default; enforced for common-core walls.
+
+diagnose = false
 
 [diamagnetic_drift]
 form = divergence
 radial_boundary = closed_average  # Average the inner core ring
+
+[classical_diffusion]
+custom_D = 0.01                 # m²/s
+low_density_enhance = true
+low_density_floor = 1e18        # m⁻³
+low_density_max_multiplier = 1000
+
+diagnose = false
 
 ################################################################
 # Electrons
@@ -82,16 +113,15 @@ type = quasineutral, evolve_pressure, evolve_momentum
 AA = 1 / 1836    # Atomic mass of electrons
 charge = -1      # Charge of electrons
 
-bndry_flux = false
-poloidal_flows = true
+bndry_flux = false      # Allow ExB fluxes through boundaries?
+poloidal_flows = true   # Include poloidal ExB flow?
 
-low_n_diffuse_perp = false  # Cross-field diffusion at low density?
 numerical_viscous_heating = true  # Return parallel numerical dissipation to heat
 
 diagnose = false # Save additional diagnostics?
 
 [Pe]
-function = 3*(1.0 - 0.9*x)^2
+function = 3*(1.0 - 0.9*mesh:xcoord)^2
 
 heating = 60e3 # Power input per species [W]
 
@@ -110,13 +140,14 @@ type = evolve_density, evolve_momentum
 AA = 2       # Ion atomic mass
 charge = 1
 
+bndry_flux = false
 poloidal_flows = true
 
-low_n_diffuse_perp = false
+diagnose = false
 
 [Nd+]
 
-function = 3.0 - 2.7*x + 1e-3*mixmode(x - z)
+function = 3.0 - 2.7*mesh:xcoord + 1e-3*mixmode(x - z)
 
 flux = 3e21 # /s
 
