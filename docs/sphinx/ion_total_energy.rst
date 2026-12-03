@@ -973,6 +973,8 @@ reconstructed from ``Tion`` and densities, with area-weighted core-surface
 mean DC guards. ``xhermes.perpendicular_energy(ds, ds.phi)`` instead evaluates
 the ExB energy for comparison with pressure/vorticity; the default potential
 ``phi + psi`` matches total ion energy. Both return SI energy density.
+The reference mass defaults to ``average_atomic_mass`` in the ion-energy or
+vorticity component, or can be supplied explicitly to the primitive.
 
 The plotted ion thermal energy is the signed remainder of stored ``Eion``
 after subtracting independently reconstructed kinetic energies. It is not
@@ -982,6 +984,17 @@ and ``ion_reconstruction_error`` relative to stored ``Eion``. This exposes
 pressure-flooring differences without replacing the conserved storage energy.
 Enable ``evolve_vorticity_ion_energy:diagnose = true`` only when a comparison
 with the native kinetic fields is wanted.
+
+Pressure-form outputs without ``Eion`` are also supported by
+``xhermes.inventory(ds, split_ions=True)``. Ion energy is then assembled from
+recovered thermal and reconstructed kinetic energies. The pressure potential
+uses ion pressure only, with Neumann guards in the slab case. Saved species
+temperatures are used when present; otherwise recovered pressure is calculated
+from ordinary saved pressure and density using the production floors.
+``ion_pressure_recovery_error`` reports recovered minus raw thermal energy
+when raw ion pressures are available. The :ref:`subsec-2d-energy-comparison`
+example uses this support to compare the two formulations with a common
+``phi + psi`` kinetic diagnostic.
 
 The script reports the discrepancy between summed target advection and
 domain-integrated parallel transport. Older outputs missing an upper-Y face

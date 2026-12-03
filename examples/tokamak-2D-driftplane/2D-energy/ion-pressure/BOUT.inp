@@ -1,0 +1,148 @@
+# Interchange relaxation with ion pressure evolution.
+
+MYG = 0
+MXG = 2
+ZMAX = mesh:Lpol / (2*pi*mesh:Rxy)
+
+[mesh]
+nx = 20
+ny = 1
+nz = 16
+
+Lrad = 0.05
+Lpol = 0.05
+Bpxy = 0.35
+Rxy = 1.5
+dx = Lrad * Rxy * Bpxy / (nx - 4)
+dz = Lpol / Rxy / nz
+hthe = 1
+Bxy = Bpxy
+
+# Curvature vector
+bxcvx = 0
+bxcvy = 0
+bxcvz = 1/Rxy^2
+
+# Explicit SI metric pairs for normalise_metric=true.
+g11 = (Rxy*Bpxy)^2
+g22 = 1/hthe^2
+g33 = Bxy^2/g11
+g12 = 0
+g13 = 0
+g23 = 0
+g_11 = 1/g11
+g_22 = (Bxy*hthe/Bpxy)^2
+g_33 = Rxy^2
+g_12 = 0
+g_13 = 0
+g_23 = 0
+J = hthe/Bpxy
+
+[mesh:ddz]
+first = FFT
+fft_filter = 0
+
+[solver]
+type = cvode
+nout = 200
+output_step = 100
+atol = 1e-10
+rtol = 1e-5
+max_timestep = 50
+mxstep = 1e6
+
+[hermes]
+components = e, h+, vorticity, polarisation_drift, classical_diffusion
+recalculate_metric = false
+normalise_metric = true
+Nnorm = 2e18
+Bnorm = mesh:Bxy
+Tnorm = 5
+
+[classical_diffusion]
+custom_D = 0.1  # Scalar diffusivity [m^2/s]
+diagnose = false
+
+[vorticity]
+average_atomic_mass = 1
+poloidal_flows = false
+viscosity = 1
+phi_boundary_relax = false
+diagnose = false
+diamagnetic = true
+diamagnetic_polarisation = true
+bndry_flux = false
+exb_advection = true
+exb_advection_simplified = false
+split_n0 = false
+phi_dissipation = false
+vort_dissipation = false
+sheath_boundary = false
+
+[Vort]
+function = 0
+bndry_all = neumann
+
+[vorticity:laplacian]
+type = cyclic
+inner_boundary_flags = 16
+outer_boundary_flags = 16
+
+[polarisation_drift]
+implementation = legacy
+boussinesq = true
+average_atomic_mass = 1
+diamagnetic_polarisation = true
+advection = true
+diagnose = false
+
+[initial_profile]
+# Fractions of Lrad, fixed across resolutions. The quintic taper has zero
+# first and second derivatives at each end; both wall buffers are constant.
+wall_buffer = 0.1
+taper_width = 0.1
+ramp = clamp((0.5-abs(x-0.5)-wall_buffer)/taper_width, 0, 1)
+envelope = ramp^3*(10-15*ramp+6*ramp^2)
+
+
+###################################################
+# Electrons
+
+[e]
+type = evolve_density, evolve_pressure
+charge = -1
+AA = 1/1836
+bndry_flux = false
+poloidal_flows = false
+thermal_conduction = false
+density_floor = 1e-7
+damp_p_nt = false
+p_div_v = false
+diagnose = false
+
+[Ne]
+function = 1
+source = 0
+bndry_all = neumann
+
+[Pe]
+function = 1 + 0.1*initial_profile:envelope*sin(2*pi*x)*sin(2*pi*x-z)
+source = 0
+bndry_all = neumann
+
+###################################################
+# Ions
+
+[h+]
+type = quasineutral, evolve_pressure
+charge = 1
+AA = 1
+bndry_flux = false
+poloidal_flows = false
+density_floor = 1e-7
+diagnose = false
+
+[Ph+]
+function = Pe:function
+source = 0
+bndry_all = neumann

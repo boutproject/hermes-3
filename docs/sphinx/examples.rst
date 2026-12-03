@@ -821,18 +821,117 @@ located in located in ``examples\tcv-x21``.
 
 .. _subsec-2d-energy-comparison:
 
-2D-energy (total-energy resolution scan)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+2D-energy (pressure and total-energy comparison)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``examples/tokamak-2D-driftplane/2D-energy`` provides an interchange relaxation
-scan using :ref:`sec-evolve_vorticity_ion_energy` and conservative polarisation
-transport. A buffered pressure perturbation relaxes in a 5 cm X-Z slab with
-curvature, viscosity and classical diffusion. Radial transport faces are closed.
+``examples/tokamak-2D-driftplane/2D-energy`` compares ion pressure evolution
+with :ref:`sec-evolve_vorticity_ion_energy`. A buffered pressure perturbation
+relaxes in a 5 cm X-Z slab with magnetic field 0.35 T, curvature radius 1.5 m,
+viscosity 1 m²/s and classical diffusivity 0.1 m²/s. Both inputs use the same
+geometry, initial density and pressure profile, and output schedule. Radial
+transport is closed and the radial potential is fixed. The pressure form uses
+legacy polarisation and the energy form uses conservative polarisation; their
+different discretisations are retained.
 
-``run_scan.py`` launches successive doubled grids using ``launch_safe``.
-``analyse_scan.py`` independently uses xhermes to write energy histories,
-particle inventories and adjacent-grid electron thermal-energy differences. See the
-example README for commands and options. For the closed-core 3D turbulence
-example's power and energy plots, use
-``examples/tokamak-3D/turbulence-ion-energy/analyse.py`` with ``--mesh`` and
-``--data``, as described in :ref:`subsec-ion-energy-balances`.
+Install xhermes on its ``total-energy`` branch, then run and analyse separately:
+
+.. code-block:: console
+
+   python -m pip install -e external/xhermes
+   python examples/tokamak-2D-driftplane/2D-energy/run_scan.py SCAN_DIR \
+       --exe build/hermes-3 --levels 3 --nproc 1
+   python examples/tokamak-2D-driftplane/2D-energy/analyse_scan.py SCAN_DIR
+
+The runner creates a fresh ``SCAN_DIR``, copies ``ion-pressure/BOUT.inp`` or
+``ion-energy/BOUT.inp`` into each run directory, and calls ``launch_safe``.
+Only ``mesh:nx`` and ``mesh:nz`` are overridden. The base physical mesh is
+16×16 (``nx=20`` includes two guards on each X side, ``nz=16``); each level
+doubles X and Z. Runs are stored as ``SCAN_DIR/ion-pressure/16x16``,
+``SCAN_DIR/ion-energy/16x16``, and so on. Set physical parameters and the
+duration in the source inputs, keeping shared settings equal. The supplied
+inputs write 200 outputs separated by 100 normalized cyclotron times.
+All diagnostic flags can remain false.
+
+The analyser discovers populated resolution directories from their input and
+dump files and validates sizes against the saved mesh. Each formulation can
+have a different set of available resolutions. Analysis reads saved data only,
+so plotting can be adjusted and repeated independently of simulation launches.
+It processes one output at a time and writes seven PDFs to ``SCAN_DIR/plots``:
+
+* ``electron-thermal-change.pdf``: change in integrated ``1.5*Pe``.
+* ``ion-thermal-change.pdf``: change in recovered ion thermal energy,
+  ``1.5*q_e*N*T``. ``Tion`` is used for total energy. For pressure evolution,
+  temperature is reconstructed from saved ion pressure and density using the
+  production pressure and soft density floors; diagnosed temperature is optional.
+* ``ion-perpendicular-change.pdf``: absolute perpendicular kinetic energy
+  reconstructed with the same finite-volume stencil and ``phi + psi`` in both
+  formulations, including ion diamagnetic motion.
+* ``total-energy-change.pdf``: change in stored ``Eion + 1.5*Pe`` for ion
+  energy, and electron thermal plus ion thermal plus reconstructed perpendicular
+  kinetic energy for ion pressure. Neither input evolves parallel momentum.
+* ``ion-thermal-endpoint-change.pdf``: signed ion thermal energy change from
+  the first output to the shared comparison time, against physical radial
+  cell spacing on a logarithmic axis.
+* ``phi-l2-convergence.pdf`` and ``phi-linf-convergence.pdf``: RMS and maximum
+  potential differences at the saved output near 0.101414 ms relative to each
+  formulation's own finest available run.
+
+Energy plots use µJ and time in ms. Thermal and total energies are changes
+relative to each run's first output; perpendicular kinetic energy is shown
+without subtracting its initial value. Blue denotes ion pressure and orange
+ion energy. Resolution line styles are shared between formulations and figures,
+with a solid line for the finest available grid, then dashed, dash-dot and
+dotted lines for progressively coarser grids. The endpoint comparison uses
+the smallest last-output time across the discovered runs,
+which must be present in every run; this time is shown on the plots. Complete
+runs therefore compare at the configured final time. The histories retain all
+available outputs even when some runs are shorter.
+Potential convergence instead selects the saved output at 0.101414 ms, allowing
+for rounding of that time to six decimal places. Every included run must
+contain that output; no time interpolation is performed.
+Comparison titles show time to three decimal places. The endpoint plot and
+both convergence plots label their spacing ticks as ``L/64``, ``L/32``,
+``L/16``, etc., where ``L`` is the radial domain width and the denominator is
+``nz`` (equal to the physical X size in these square meshes). The axes omit a
+unit suffix when using these symbolic spacing labels.
+
+The perpendicular kinetic plot shows absolute energy because the initial
+pressure-form dump can still contain the unrecovered constructor value
+``phi=0`` with nonuniform pressure. The total-energy form recovers its
+potential before the initial output. Subtracting these different initial
+diagnostic states can create an apparent offset in the kinetic-energy change.
+
+``xhermes.inventory(ds, split_ions=True)`` supplies these energy inventories,
+retaining X guards until after kinetic reconstruction and excluding physical
+guards from integrals. Psi contains ion pressure only. The legacy vorticity
+solver includes a small electron mass-weighted pressure term in its inversion
+potential; that term is excluded from the common ion kinetic diagnostic.
+The energy-form inventory also retains the difference between stored and
+pressure-reassembled ion energy. If pressure floors are active, the stored
+total-energy change need not equal the sum of the three component histories.
+See :ref:`subsec-ion-energy-balances` for reconstruction details.
+
+``xhermes.field_errors`` interpolates the finest potential to the coarser
+physical cell centres using cubic X interpolation and periodic cubic Z
+interpolation. It supports uniform orthogonal slabs with the identity transform,
+BOUT's default cell-centred X coordinate and default Z origin. The potential
+gauge is retained. With cell volumes :math:`V_j` and potential differences
+:math:`\delta\phi_j`, errors are
+
+.. math::
+
+   e_2 = \sqrt{\frac{\sum_j V_j (\delta\phi_j)^2}{\sum_j V_j}},
+   \qquad e_\infty = \max_j |\delta\phi_j|.
+
+Both are in V and are plotted against radial cell spacing on
+log-log axes. Spacing is calculated from the SI metric as
+``100*dx/sqrt(g11)``; the saved ``dx`` is a flux-coordinate width. The finest
+reference's zero error is omitted. With at least three
+resolutions, ``xhermes.convergence_order`` fits the two finest non-reference
+ion-energy errors with :math:`e=C (\Delta x)^p`. A dashed black line identifies
+the ion-energy observed order :math:`p`; ion-pressure errors are shown without
+a fit. For three levels, errors at 16×16 and 32×32 are fitted
+against a 64×64 reference. Two levels give one error point without an order fit;
+zero errors do not produce a fitted order. Orders are relative to a finite
+reference, and the energy recovery tolerances can limit convergence on fine
+meshes (the supplied ``phi_atol=1e-3`` and ``phi_rtol=1e-5``).
