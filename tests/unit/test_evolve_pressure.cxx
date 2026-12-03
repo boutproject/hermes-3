@@ -5,6 +5,9 @@
 #include "test_extras.hxx" // FakeMesh
 
 #include "../../include/evolve_pressure.hxx"
+#include "hermes_build_config.hxx" // hermes::Limiter, generated in the build tree
+
+#include <bout/fv_ops.hxx>
 
 #include <bout/field_factory.hxx> // For generating functions
 
@@ -227,5 +230,101 @@ TEST_F(EvolvePressureChannelsTest, DiagnoseDoesNotChangeDdt) {
     const Field3D off = solver_off.getTimeDerivs()["Pi"].as<Field3D>();
     const Field3D on = solver_on.getTimeDerivs()["Pi"].as<Field3D>();
     EXPECT_TRUE(IsFieldEqual(on, off, "RGN_NOBNDRY", 0.0)) << "p_div_v = " << p_div_v;
+  }
+}
+
+
+// Numerical viscous heating must hand back exactly the kinetic energy the discrete
+// density and momentum advection destroy (Energy_Balance_last_steps, step A).
+// With K = 1/2 AA N V^2, dK/dt from parallel advection is -V AA Div_par_fvv(N, V) +
+// 1/2 AA V^2 Div_par_mod(N, V). Summed over the domain, that plus the heating must equal
+// minus the kinetic energy flow out through the two target faces (the flow the sheath
+// assumes, saved as ef<sp>_visc_heat_ylow). Open field lines, so both targets exist.
+TEST_F(EvolvePressureChannelsTest, NumericalViscousHeatingClosesKineticEnergy) {
+  static_cast<FakeMesh*>(mesh)->ix_separatrix = 0; // every flux tube open, two targets
+
+  // Fields from the cell indices, guard cells included (the generator's y is not
+  // monotonic along this FakeMesh). s runs from -1 at the lower target face to +1 at
+  // the upper one, so the flow leaves through both targets.
+  auto fill = [](auto&& fn) {
+    Field3D f{0.0, mesh};
+    f.allocate();
+    const BoutReal ny = mesh->yend - mesh->ystart + 1;
+    for (int x = 0; x < mesh->LocalNx; x++) {
+      for (int y = 0; y < mesh->LocalNy; y++) {
+        for (int z = 0; z < mesh->LocalNz; z++) {
+          const BoutReal s = 2. * (y - mesh->ystart + 0.5) / ny - 1.;
+          f(x, y, z) = fn(static_cast<BoutReal>(x), s, static_cast<BoutReal>(z));
+        }
+      }
+    }
+    return f;
+  };
+  const BoutReal AA = 2.0;
+  const Field3D N =
+      fill([](BoutReal x, BoutReal s, BoutReal z) { return 1. + 0.1 * x - 0.3 * s * s + 0.05 * std::cos(z); });
+  const Field3D V = fill([](BoutReal x, BoutReal s, BoutReal z) {
+    return 1.4 * s + 0.3 * s * s * s + 0.1 * std::sin(z) + 0.02 * x;
+  });
+  const Field3D T = fill([](BoutReal, BoutReal s, BoutReal) { return 1.5 - 0.4 * s * s; });
+  const Field3D fastest_wave =
+      fill([](BoutReal x, BoutReal s, BoutReal) { return 2.5 + 0.2 * s + 0.1 * x; });
+
+  for (const bool fixflux : {false, true}) {
+    FakeSolver solver;
+    Options options{{"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
+                    {"i",
+                     {{"AA", AA},
+                      {"thermal_conduction", false},
+                      {"diagnose", true},
+                      {"numerical_viscous_heating", true},
+                      {"fix_momentum_boundary_flux", fixflux}}}};
+    EvolvePressure component("i", options, &solver);
+
+    Options state{{"species",
+                   {{"i",
+                     {{"AA", AA},
+                      {"density", N},
+                      {"pressure", N * T},
+                      {"temperature", T},
+                      {"velocity", V}}}}},
+                  {"fastest_wave", fastest_wave}};
+    component.finally(state);
+    Options outputs = channelOutputs();
+    component.outputVars(outputs);
+
+    ASSERT_TRUE(outputs.isSet("Ei_nvh"));
+    ASSERT_TRUE(outputs.isSet("efi_visc_heat_ylow"));
+    const Field3D nvh = get<Field3D>(outputs["Ei_nvh"]);
+    const Field3D ke_flow = get<Field3D>(outputs["efi_visc_heat_ylow"]);
+
+    // the operators the density and momentum equations use
+    // (N is far above the density floor, so softFloor(N) == N exactly)
+    Field3D particle_flow;
+    const Field3D div_n =
+        FV::Div_par_mod<hermes::Limiter>(N, V, fastest_wave, particle_flow, true);
+    const Field3D div_nvv =
+        AA * FV::Div_par_fvv<hermes::Limiter>(N, V, fastest_wave, fixflux);
+
+    auto* coord = mesh->getCoordinates();
+    BoutReal interior = 0.0;
+    BoutReal scale = 0.0;
+    BOUT_FOR_SERIAL(i, nvh.getRegion("RGN_NOBNDRY")) {
+      const BoutReal dv = coord->J()[i] * coord->dx()[i] * coord->dy()[i] * coord->dz()[i];
+      const BoutReal dK = -V[i] * div_nvv[i] + 0.5 * AA * SQ(V[i]) * div_n[i];
+      interior += (nvh[i] + dK) * dv;
+      scale += (std::abs(nvh[i]) + std::abs(dK)) * dv;
+    }
+    // kinetic energy flowing out through the targets, + y direction positive
+    BoutReal out = 0.0;
+    for (int x = mesh->xstart; x <= mesh->xend; x++) {
+      for (int z = 0; z < mesh->LocalNz; z++) {
+        out += ke_flow(x, mesh->yend + 1, z) - ke_flow(x, mesh->ystart, z);
+      }
+    }
+    ASSERT_GT(std::abs(out), 0.0);
+    EXPECT_NEAR(interior + out, 0.0, 1e-12 * (scale + std::abs(out)))
+        << "fix_momentum_boundary_flux = " << fixflux << ", heating " << interior
+        << ", target KE flow " << out;
   }
 }
