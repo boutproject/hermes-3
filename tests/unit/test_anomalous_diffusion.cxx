@@ -197,3 +197,144 @@ TEST_F(AnomalousDiffusionTest, DiagnoseDoesNotChangeState) {
     EXPECT_TRUE(IsFieldEqual(on, off, "RGN_NOBNDRY", 0.0)) << var;
   }
 }
+
+// Energy_Balance_last_steps, step C: the kinetic energy that anomalous particle
+// diffusion (upwind mixing) and anomalous viscosity take out of the parallel flow goes
+// into heat when anomalous_viscous_heating is on.
+namespace {
+// wider in x so there are interior x faces as well as the two boundary faces
+using AnomalousHeatingTest = FakeMeshFixture_tmpl<6, 5, 7>;
+
+Options heatingOptions(bool D, bool nu, bool set_flag, bool heating) {
+  Options options;
+  options["units"]["meters"] = 1.0;
+  options["units"]["seconds"] = 1.0;
+  if (D) {
+    options["h"]["anomalous_D"] = 1.0;
+  }
+  if (nu) {
+    options["h"]["anomalous_nu"] = 0.7;
+  }
+  options["h"]["diagnose"] = true;
+  if (set_flag) {
+    options["h"]["anomalous_viscous_heating"] = heating;
+  }
+  return options;
+}
+
+Options heatingState() {
+  Options field_options;
+  auto make = [&](const std::string& expr) {
+    return FieldFactory::get()->create3D(expr, &field_options, mesh);
+  };
+  Options state;
+  // gradients of both signs in x, so both upwind directions are used
+  state["species"]["h"]["density"] = make("1 + 0.8 * (x - 0.4)^2 + 0.1 * y");
+  state["species"]["h"]["temperature"] = make("2 + 0.3 * x");
+  state["species"]["h"]["velocity"] = make("0.5 - 1.2 * x + 0.9 * x^2 + 0.2 * y");
+  state["species"]["h"]["AA"] = 2.0;
+  return state;
+}
+
+struct HeatingRun {
+  Options state;
+  Options outputs;
+};
+
+HeatingRun runHeating(bool D, bool nu, bool set_flag, bool heating) {
+  Options options = heatingOptions(D, nu, set_flag, heating);
+  AnomalousDiffusion component("h", options, nullptr);
+  HeatingRun run{heatingState(), anomalousOutputs()};
+  component.transform(run.state);
+  component.outputVars(run.outputs);
+  return run;
+}
+
+const std::vector<std::pair<bool, bool>> heating_cases{{true, false}, {false, true}, {true, true}};
+} // namespace
+
+TEST_F(AnomalousHeatingTest, AnomalousViscousHeatingOffIsBitIdentical) {
+  mesh->getCoordinates()->setBxy(1.0);
+  for (const auto& [D, nu] : heating_cases) {
+    const auto by_default = runHeating(D, nu, false, false);
+    const auto off = runHeating(D, nu, true, false);
+    EXPECT_FALSE(off.outputs.isSet("Eh_anomalous_visc"));
+    for (const std::string var :
+         {"density_source", "momentum_source", "energy_source", "particle_flow_xlow",
+          "momentum_flow_xlow", "energy_flow_xlow"}) {
+      const auto& a = by_default.state["species"]["h"];
+      const auto& b = off.state["species"]["h"];
+      ASSERT_EQ(a.isSet(var), b.isSet(var)) << var;
+      if (a.isSet(var)) {
+        EXPECT_TRUE(IsFieldEqual(get<Field3D>(b[var]), get<Field3D>(a[var]), "RGN_NOBNDRY", 0.0))
+            << var << " D = " << D << ", nu = " << nu;
+      }
+    }
+  }
+}
+
+// The heating is the energy the momentum terms take out of 1/2 m N V^2, so with it the
+// total (kinetic + thermal) changes only by the kinetic energy flow through the x
+// boundaries, which is added to energy_flow_xlow
+TEST_F(AnomalousHeatingTest, AnomalousViscousHeatingConservesEnergy) {
+  mesh->getCoordinates()->setBxy(1.0);
+  auto* coord = mesh->getCoordinates();
+  for (const auto& [D, nu] : heating_cases) {
+    const auto off = runHeating(D, nu, true, false);
+    const auto on = runHeating(D, nu, true, true);
+    ASSERT_TRUE(on.outputs.isSet("Eh_anomalous_visc"));
+
+    const auto& sp = on.state["species"]["h"];
+    const Field3D Q = get<Field3D>(on.outputs["Eh_anomalous_visc"]);
+    const Field3D V = get<Field3D>(sp["velocity"]);
+    const Field3D M = get<Field3D>(sp["momentum_source"]);
+    const Field3D S = sp.isSet("density_source") ? get<Field3D>(sp["density_source"])
+                                                 : Field3D{zeroFrom(Q)};
+    // the heating is exactly what was added to energy_source
+    Field3D source_off = off.state["species"]["h"].isSet("energy_source")
+                             ? get<Field3D>(off.state["species"]["h"]["energy_source"])
+                             : Field3D{zeroFrom(Q)};
+    const Field3D source_on = get<Field3D>(sp["energy_source"]);
+    const BoutReal qmax = max(abs(Q), false, "RGN_NOBNDRY");
+    ASSERT_GT(qmax, 0.0) << "D = " << D << ", nu = " << nu;
+    const Field3D added = source_on - source_off;
+    EXPECT_TRUE(IsFieldEqual(added, Q, "RGN_NOBNDRY", 1e-12 * qmax));
+
+    // kinetic energy flow through the faces: what the heating added to energy_flow_xlow
+    const Field3D ke_flow = get<Field3D>(sp["energy_flow_xlow"])
+                            - (off.state["species"]["h"].isSet("energy_flow_xlow")
+                                   ? get<Field3D>(off.state["species"]["h"]["energy_flow_xlow"])
+                                   : Field3D{zeroFrom(Q)});
+    BoutReal total = 0.0;
+    BoutReal scale = 0.0;
+    BOUT_FOR_SERIAL(i, Q.getRegion("RGN_NOBNDRY")) {
+      const BoutReal dv = coord->J()[i] * coord->dx()[i] * coord->dy()[i] * coord->dz()[i];
+      const BoutReal dK = V[i] * M[i] - 0.5 * 2.0 * SQ(V[i]) * S[i];
+      total += (Q[i] + dK) * dv;
+      scale += (std::abs(Q[i]) + std::abs(dK)) * dv;
+    }
+    BoutReal boundary_in = 0.0;
+    for (int y = mesh->ystart; y <= mesh->yend; y++) {
+      for (int z = 0; z < mesh->LocalNz; z++) {
+        boundary_in += ke_flow(mesh->xstart, y, z) - ke_flow(mesh->xend + 1, y, z);
+      }
+    }
+    EXPECT_NEAR(total, boundary_in, 1e-12 * (scale + std::abs(boundary_in)))
+        << "D = " << D << ", nu = " << nu;
+  }
+}
+
+// On an orthogonal mesh (no y part in the perpendicular operator) every cell is heated:
+// mixing at an upwind face and viscous dissipation are both positive definite
+TEST_F(AnomalousHeatingTest, AnomalousViscousHeatingIsNonNegative) {
+  mesh->getCoordinates()->setBxy(1.0);
+  for (const auto& [D, nu] : heating_cases) {
+    const auto on = runHeating(D, nu, true, true);
+    const Field3D Q = get<Field3D>(on.outputs["Eh_anomalous_visc"]);
+    const BoutReal qmax = max(abs(Q), false, "RGN_NOBNDRY");
+    ASSERT_GT(qmax, 0.0);
+    BOUT_FOR_SERIAL(i, Q.getRegion("RGN_NOBNDRY")) {
+      EXPECT_GE(Q[i], -1e-14 * qmax) << i.x() << " " << i.y() << " " << i.z();
+    }
+  }
+}
