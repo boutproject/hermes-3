@@ -48,6 +48,9 @@ TEST_F(PressureHeatingTest, DiagnosticHeatingMatchesAppliedEnergyCorrection) {
             {"numerical_viscous_heating", heating},
             {"fix_momentum_boundary_flux", fixflux}}}};
       EvolvePressure component("e", options, &solver);
+      solver.setState({{"Pe", Field3D{1.0}}});
+      Options transformed{{"species", {{"e", {{"density", 1.0}}}}}};
+      component.transform(transformed);
       component.finally(state);
       Options output{{"Nnorm", 1.0}, {"Tnorm", 1.0}, {"rho_s0", 1.0}, {"Omega_ci", 1.0}};
       component.outputVars(output);
@@ -123,6 +126,9 @@ TEST_F(EvolvePressureTest, Finally) {
   Options options{{"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
                   {"i", {{"AA", 2.0}, {"charge", 1.0}, {"thermal_conduction", false}}}};
   EvolvePressure component("i", options, &solver);
+  solver.setState({{"Pi", Field3D{1.0}}});
+  Options transformed{{"species", {{"i", {{"density", 1.0}}}}}};
+  component.transform(transformed);
 
   const Options state = {{"species",
                           {{"i",
@@ -179,6 +185,9 @@ TEST_F(PressureDiagnosticTest, NumericalViscousHeatingMatchesAppliedEnergy) {
           {"diagnose", true},
           {"numerical_viscous_heating", heating}}}};
     EvolvePressure component("e", options, &solver);
+    solver.setState({{"Pe", Field3D{1.0}}});
+    Options transformed{{"species", {{"e", {{"density", 1.0}}}}}};
+    component.transform(transformed);
     component.finally(state);
     const Field3D rhs = solver.getTimeDerivs()["Pe"].as<Field3D>();
     Options output{{"Nnorm", 2.0}, {"Tnorm", 3.0}, {"rho_s0", 5.0}, {"Omega_ci", 4.0}};
@@ -198,4 +207,41 @@ TEST_F(PressureDiagnosticTest, NumericalViscousHeatingMatchesAppliedEnergy) {
     EXPECT_EQ(output["Ee_nvh"].attributes["conversion"].as<BoutReal>(),
               output["ddt(Pe)"].attributes["conversion"].as<BoutReal>());
   }
+}
+
+TEST_F(PressureHeatingTest, ParallelAdvectionTransportsNegativeTrialPressure) {
+  getMesh().ix_separatrix = 0;
+  Field3D pressure{-1.0};
+  Field3D velocity{1.0};
+  for (const auto& i : pressure.getRegion("RGN_ALL")) {
+    pressure[i] -= 0.1 * (i.y() - mesh->ystart) * (i.y() - mesh->ystart);
+    if (i.y() < mesh->ystart || i.y() > mesh->yend) {
+      velocity[i] = -1.0; // Zero velocity at both target faces.
+    }
+  }
+  FakeSolver solver;
+  Options options{{"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
+                  {"i", {{"AA", 1.0}, {"thermal_conduction", false}}}};
+  EvolvePressure component("i", options, &solver);
+  solver.setState({{"Pi", pressure}});
+  Options state{{"fastest_wave", 2.0},
+                {"species", {{"i", {{"density", 1.0}, {"velocity", velocity}}}}}};
+  component.transform(state);
+  const Field3D recovered = state["species"]["i"]["pressure"].as<Field3D>();
+  const Field3D temperature = state["species"]["i"]["temperature"].as<Field3D>();
+  for (const auto& i : pressure.getRegion("RGN_NOBNDRY")) {
+    EXPECT_DOUBLE_EQ(recovered[i], 0.0);
+    EXPECT_DOUBLE_EQ(temperature[i], 0.0);
+  }
+  component.finally(state);
+  const Field3D derivative = solver.getTimeDerivs()["Pi"].as<Field3D>();
+  BoutReal integral = 0.0;
+  BoutReal magnitude = 0.0;
+  const auto* coord = mesh->getCoordinates();
+  for (const auto& i : derivative.getRegion("RGN_NOBNDRY")) {
+    integral += derivative[i] * coord->cell_volume()[i];
+    magnitude += std::abs(derivative[i]);
+  }
+  EXPECT_GT(magnitude, 1e-8);
+  EXPECT_NEAR(integral, 0.0, 1e-12);
 }
