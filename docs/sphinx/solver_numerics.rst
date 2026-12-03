@@ -91,6 +91,58 @@ rtol = 1e-5
    Relative tolerance for the solver, the primary driver of convergence.
    Available in all solvers.
 
+Axisymmetric vorticity preconditioner
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With CVODE's ``cvode_precon_method = user``, enable the n=0 vorticity
+preconditioner in ``BOUT.inp``. Place the wave species' ``evolve_momentum``
+component before ``vorticity`` in the component list. The wave species defaults
+to electrons (``precondition_wave_species = e``).
+
+.. code-block:: ini
+
+   [vorticity]
+   precondition_n0 = true
+
+Hermes supplies the coefficients for the toroidally averaged parallel
+momentum and electrostatic potential equations. BOUT++'s ``CoupledXY``
+assembles and solves these equations together. Electromagnetic runs add
+the parallel vector potential as a third unknown. The matrix can be reused
+for ``precondition_n0_reuse_steps`` further steps (default 20) at fixed
+CVODE gamma. This solver requires BOUT++ with PETSc and two-dimensional
+metric coefficients. The backend uses PETSc defaults when you omit its
+solver options.
+
+To use the direct solve from the six-rank electrostatic benchmark, add
+the following section. Set the reduction factor to the number of MPI ranks
+to keep the LU factorisation on one rank.
+
+.. code-block:: ini
+
+   [vorticity:n0_solver:petsc]
+   ksp_type = preonly
+   pc_type = telescope
+   pc_telescope_reduction_factor = 6
+   telescope_ksp_type = preonly
+   telescope_pc_type = lu
+
+For a single MPI rank, use ``ksp_type = preonly`` and ``pc_type = lu``.
+For distributed LU with a PETSc build that includes MUMPS, use the
+following section.
+
+.. code-block:: ini
+
+   [vorticity:n0_solver:petsc]
+   ksp_type = preonly
+   pc_type = lu
+   pc_factor_mat_solver_type = mumps
+
+By default both residuals contribute to the solve and both receive
+corrections. To use only the vorticity residual and update only vorticity,
+set ``precondition_n0_couple_momentum = false`` in ``[vorticity]``. The
+potential perturbation still drives a parallel current, and the momentum
+component retains its own viscosity preconditioning when configured.
+
 
 Configuring SNES
 ~~~~~~~~~~~~~~~~~~~~~
