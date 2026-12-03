@@ -41,9 +41,10 @@ if pi_tot[-1] < pi_tot[0]:
     print(f"Expected final Ph+ ({pi_tot[-1]}) to be higher than initial ({pi_tot[0]})")
     success = False
 
-# Expect total pressure to rise
-if np.abs(p_tot[-1] - p_tot[0]) / p_tot[0] < 1e-3:
-    print(f"Expected final P ({p_tot[-1]}) to be similar than initial ({p_tot[0]})")
+# Expect total pressure to stay close to its initial value
+tol = 1e-3
+if np.abs(p_tot[-1] - p_tot[0]) / p_tot[0] > tol:
+    print(f"Expected final P ({p_tot[-1]}) to be within {tol} of initial ({p_tot[0]})")
     success = False
 
 if success:

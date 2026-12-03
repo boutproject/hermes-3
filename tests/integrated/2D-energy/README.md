@@ -14,6 +14,7 @@ the start, because it has been converted to perpendicular motion. The
 ion pressure should be higher at the end than at the start, because
 motion is converted to ion heat.
 
-This test checks the sign of the electron, ion and total pressure
-changes.  It is very low resolution so does not check the values or
+This test checks the sign of the electron and ion pressure changes,
+and that the total pressure stays similar to its initial
+value. It is very low resolution so does not check the values or
 convergence.
