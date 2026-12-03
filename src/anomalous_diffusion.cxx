@@ -62,6 +62,15 @@ AnomalousDiffusion::AnomalousDiffusion(std::string name, Options& alloptions, So
   diagnose = alloptions[name]["diagnose"]
                  .doc("Output additional diagnostics?")
                  .withDefault<bool>(false);
+
+  viscous_heating =
+      options["anomalous_viscous_heating"]
+          .doc("Turn the parallel kinetic energy that the anomalous momentum terms (D "
+               "flux upwind mixing, nu viscosity) remove into heat of this species?")
+          .withDefault<bool>(false);
+  if (viscous_heating and anomalous_D.isFci()) {
+    throw BoutException("anomalous_viscous_heating is not implemented for FCI");
+  }
   // Only create the operator when Fci, otherwise other operators are used
   if (anomalous_nu.isFci()) {
     dagp_op = FCI::getDagp_fv(mesh, rho_s0);
@@ -75,7 +84,7 @@ AnomalousDiffusion::AnomalousDiffusion(std::string name, Options& alloptions, So
     output_vars.push_back("particle_flow_xlow");
     output_vars.push_back("particle_flow_ylow");
   }
-  if (include_D or include_chi) {
+  if (include_D or include_chi or (viscous_heating and include_nu)) {
     output_vars.push_back("energy_source");
     output_vars.push_back("energy_flow_xlow");
     output_vars.push_back("energy_flow_ylow");
@@ -129,6 +138,8 @@ void AnomalousDiffusion::transform_impl(GuardedOptions& state) {
   }
 
   Field3D flow_xlow, flow_ylow; // Flows through cell faces
+  // particle and momentum sources, kept for the viscous heating (not on FCI)
+  Field3D S_D, M_D, M_nu;
 
   if (include_D) {
     // Particle diffusion. Gradients of density drive flows of particles,
@@ -145,8 +156,8 @@ void AnomalousDiffusion::transform_impl(GuardedOptions& state) {
       add(species["density_source"],
           (*dagp_op)(anomalous_D, N, flow_xlow, flow_ylow, false));
     } else {
-      add(species["density_source"],
-          Div_a_Grad_perp_upwind_flows(anomalous_D, N2D, flow_xlow, flow_ylow));
+      S_D = Div_a_Grad_perp_upwind_flows(anomalous_D, N2D, flow_xlow, flow_ylow);
+      add(species["density_source"], S_D);
     }
     add(species["particle_flow_xlow"], flow_xlow);
     add(species["particle_flow_ylow"], flow_ylow);
@@ -159,9 +170,9 @@ void AnomalousDiffusion::transform_impl(GuardedOptions& state) {
       add(species["momentum_source"],
           (*dagp_op)(AA * V * anomalous_D, N, flow_xlow, flow_ylow, false));
     } else {
-      add(species["momentum_source"],
-          Div_a_Grad_perp_upwind_flows(AA * V2D * anomalous_D, N2D, flow_xlow,
-                                       flow_ylow));
+      M_D = Div_a_Grad_perp_upwind_flows(AA * V2D * anomalous_D, N2D, flow_xlow,
+                                         flow_ylow);
+      add(species["momentum_source"], M_D);
     }
     add(species["momentum_flow_xlow"], flow_xlow);
     add(species["momentum_flow_ylow"], flow_ylow);
@@ -206,12 +217,44 @@ void AnomalousDiffusion::transform_impl(GuardedOptions& state) {
       add(species["momentum_source"],
           (*dagp_op)(anomalous_nu * AA * N, V, flow_xlow, flow_ylow, false));
     } else {
-      add(species["momentum_source"],
-          Div_a_Grad_perp_upwind_flows(anomalous_nu * AA * N2D, V2D, flow_xlow,
-                                       flow_ylow));
+      M_nu = Div_a_Grad_perp_upwind_flows(anomalous_nu * AA * N2D, V2D, flow_xlow,
+                                          flow_ylow);
+      add(species["momentum_source"], M_nu);
     }
     add(species["momentum_flow_xlow"], flow_xlow);
     add(species["momentum_flow_ylow"], flow_ylow);
+  }
+
+  if (viscous_heating and (include_D or include_nu)) {
+    // The momentum terms change K = 1/2 m N V^2 by V M - 1/2 m V^2 S (S the particle
+    // source of the D term). Put that change, minus the kinetic energy carried through
+    // the faces, into heat: Q = Div(KE flux) - V M + 1/2 m V^2 S. The KE flux uses the
+    // same operator and the same upwind choice as M, so the sum of Q over the domain is
+    // exactly the KE flowing through the boundary (added to energy_flow_*), and on
+    // x faces Q >= 0 in the receiving cell: (1/2 m Gamma dV^2) for D, nu m N |grad V|^2
+    // for nu. y faces (g23 terms) average the coefficient, so a cell can go slightly
+    // negative there, but the sum stays exact. V is the axisymmetric V2D used in M; it is
+    // the evolved V when nz = 1.
+    auto AA = get<BoutReal>(species["AA"]);
+    Field3D heating = zeroFrom(N);
+    if (include_D) {
+      heating += Div_a_Grad_perp_upwind_flows(0.5 * AA * SQ(V2D) * anomalous_D, N2D,
+                                              flow_xlow, flow_ylow)
+                 - V2D * M_D + 0.5 * AA * SQ(V2D) * S_D;
+      add(species["energy_flow_xlow"], flow_xlow);
+      add(species["energy_flow_ylow"], flow_ylow);
+    }
+    if (include_nu) {
+      heating += Div_a_Grad_perp_upwind_flows(anomalous_nu * AA * N2D * V2D, V2D,
+                                              flow_xlow, flow_ylow)
+                 - V2D * M_nu;
+      add(species["energy_flow_xlow"], flow_xlow);
+      add(species["energy_flow_ylow"], flow_ylow);
+    }
+    add(species["energy_source"], heating);
+    if (diagnose) {
+      E_anomalous_visc = copy(heating); // copy, see E_anomalous_D
+    }
   }
 }
 
@@ -262,6 +305,18 @@ void AnomalousDiffusion::outputVars(Options& state) {
                       {"standard_name", "energy source"},
                       {"long_name",
                        name + " energy source from anomalous particle diffusion"},
+                      {"species", name},
+                      {"source", "anomalous_diffusion"}});
+    }
+    if (viscous_heating and (include_D or include_nu)) {
+      set_with_attrs(state["E" + name + "_anomalous_visc"], E_anomalous_visc,
+                     {{"time_dimension", "t"},
+                      {"units", "W / m^3"},
+                      {"conversion", Pnorm * Omega_ci},
+                      {"standard_name", "energy source"},
+                      {"long_name", name
+                                        + " heating by the anomalous momentum terms "
+                                          "(anomalous_viscous_heating)"},
                       {"species", name},
                       {"source", "anomalous_diffusion"}});
     }

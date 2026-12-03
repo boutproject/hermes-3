@@ -23,6 +23,9 @@ struct AnomalousDiffusion : public NamedComponent<AnomalousDiffusion> {
   ///   - anomalous_nu   Overrides nu_<name>
   ///   - anomalous_sheath_flux  Allow anomalous flux into sheath?
   //                             Default false.
+  ///   - anomalous_viscous_heating  Turn the parallel kinetic energy that the
+  ///                                anomalous momentum terms remove into heat?
+  ///                                Default false.
   AnomalousDiffusion(std::string name, Options& alloptions, Solver*);
 
   void outputVars(Options& state) override;
@@ -40,9 +43,14 @@ private:
 
   bool anomalous_sheath_flux; ///< Allow anomalous diffusion into sheath?
 
+  /// Heat the species by the parallel kinetic energy the anomalous momentum terms take
+  /// out (upwind mixing of the D flux, the nu viscosity), so total energy is conserved
+  bool viscous_heating{false};
+
   // energy channels, only filled when diagnose is on
   Field3D E_anomalous_D;   ///< energy carried by particle diffusion (3/2 T D)
   Field3D E_anomalous_chi; ///< thermal diffusion (chi N grad T)
+  Field3D E_anomalous_visc; ///< heating from the anomalous momentum terms (viscous_heating)
 
   std::shared_ptr<FCI::dagp_fv> dagp_op; ///< Perp. diffusion operator for Fci
 
