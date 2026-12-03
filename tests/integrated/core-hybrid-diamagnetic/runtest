@@ -187,6 +187,32 @@ if args.phase in ("all", "core", "nonorthogonal"):
     assert float(abs(nonorthogonal.g13).max()) > 0
     assert float(nonorthogonal.ion_chi.isel(x=2, y=slice(8, 24)).std("z").max()) > 1e-12
     assert float(abs(nonorthogonal.wall_current_core_chi_ac).max()) < 1e-11
+    # Reconstruct from ordinary saved fields, retaining physical wall gradients.
+    # This compares the post-processing FV energy with the native hermes-3 output
+    # in nonuniform, nonorthogonal geometry and a surface-mean core psi guard.
+    with xhermes.open(
+        args.output_root / "hybrid-g13",
+        keep_xboundaries=True,
+        keep_yboundaries=False,
+    ) as saved:
+        saved = saved.load(scheduler="synchronous")
+        physical = {saved.metadata["bout_xdim"]: slice(2, -2)}
+        reconstructed = xhermes.perpendicular_energy(saved).isel(physical)
+        np.testing.assert_allclose(
+            reconstructed,
+            saved.ion_KE_perp.isel(physical),
+            rtol=1e-9,
+            atol=1e-14,
+        )
+        from xhermes.balance import _kinetic
+
+        parallel = sum(_kinetic(saved, s) for s in saved.metadata["ion_species"])
+        np.testing.assert_allclose(
+            parallel.isel(physical),
+            saved.ion_KE_parallel.isel(physical),
+            rtol=1e-10,
+            atol=1e-14,
+        )
     for weight in ("phi", "psi_dc", "psi_ac"):
         terms = [
             nonorthogonal[f"wall_power_core_{channel}_{weight}"]
@@ -324,4 +350,30 @@ if args.phase in ("all", "targets", "shifted"):
                 )
         if "shifted" in label:
             assert float(abs(closed.zShift).max()) > 0
+            # A shifted native run must export both Y faces, including yend+1.
+            from xhermes.balance import _integral, _terms
+
+            with xhermes.open(
+                args.output_root / label,
+                keep_xboundaries=False,
+                keep_yboundaries=False,
+            ) as saved:
+                saved = saved.load(scheduler="synchronous")
+                terms = _terms(saved)
+                targets = ("lower_y", "upper_y", "lower_y_inner", "upper_y_inner")
+                for q in ("ion_energy", "thermal_e"):
+                    exported = sum(terms[q, "target_" + side] for side in targets)
+                    np.testing.assert_allclose(
+                        terms[q, "out_parallel"],
+                        exported,
+                        rtol=1e-10,
+                        atol=1e-12,
+                    )
+                np.testing.assert_allclose(
+                    _integral(saved, saved.DivEparallel),
+                    terms["ion_energy", "out_parallel"],
+                    rtol=1e-10,
+                    atol=1e-12,
+                )
+                assert float(abs(terms["kinetic_e", "target_upper_y"]).max()) > 0
     print("Target current, particle consistency, corners and shifted SBP checks passed")

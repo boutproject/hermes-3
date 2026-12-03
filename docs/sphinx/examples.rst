@@ -832,6 +832,7 @@ curvature, viscosity and classical diffusion. Radial transport faces are closed.
 ``run_scan.py`` launches successive doubled grids using ``launch_safe``.
 ``analyse_scan.py`` independently uses xhermes to write energy histories,
 particle inventories and adjacent-grid electron thermal-energy differences. See the
-example README for commands and options. For radial and sheath power and
-particle balance tables and figures, use
-``examples/tokamak-3D/turbulence-ion-energy/analyse.py``.
+example README for commands and options. For the closed-core 3D turbulence
+example's power and energy plots, use
+``examples/tokamak-3D/turbulence-ion-energy/analyse.py`` with ``--mesh`` and
+``--data``, as described in :ref:`subsec-ion-energy-balances`.
