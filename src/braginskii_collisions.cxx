@@ -224,19 +224,22 @@ void BraginskiiCollisions::transform_impl(GuardedOptions& state) {
         const BoutReal me_mi = SI::Me / (SI::Mp * Ai); // m_e / m_i
 
         const Field3D nu_ei = filledFrom(Ne, [&](auto& i) {
+          // Regularise the logarithm and thermal speed with the same temperature
+          // so the collision rate remains smooth through 0.1 eV.
+          const BoutReal Telim = softFloor(Te[i], 0.1);
           // NRL formulary 2019, page 34
           const BoutReal coulomb_log =
-              ((Te[i] < 0.1) || (Ni[i] < 1e10) || (Ne[i] < 1e10)) ? 10
-              : (Te[i] < Ti[i] * me_mi)
+              ((Ni[i] < 1e10) || (Ne[i] < 1e10)) ? 10
+              : (Telim < Ti[i] * me_mi)
                   ? 23 - 0.5 * log(Ni[i]) + 1.5 * log(Ti[i]) - log(SQ(Zi) * Ai)
-              : (Te[i] < exp(2) * SQ(Zi)) // Fix to ei coulomb log from S.Mijin ReMKiT1D
+              : (Telim < exp(2) * SQ(Zi)) // Fix to ei coulomb log from S.Mijin ReMKiT1D
                                           // Ti m_e/m_i < Te < 10 Z^2
-                  ? 30.0 - 0.5 * log(Ne[i]) - log(Zi) + 1.5 * log(Te[i])
+                  ? 30.0 - 0.5 * log(Ne[i]) - log(Zi) + 1.5 * log(Telim)
                   // Ti m_e/m_i < 10 Z^2 < Te
-                  : 31.0 - 0.5 * log(Ne[i]) + log(Te[i]);
+                  : 31.0 - 0.5 * log(Ne[i]) + log(Telim);
 
           // Calculate v_a^2, v_b^2
-          const BoutReal vesq = 2 * softFloor(Te[i], 0.1) * SI::qe / SI::Me;
+          const BoutReal vesq = 2 * Telim * SI::qe / SI::Me;
           const BoutReal visq = 2 * softFloor(Ti[i], 0.1) * SI::qe / (SI::Mp * Ai);
 
           // Collision frequency
