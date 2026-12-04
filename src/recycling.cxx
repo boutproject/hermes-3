@@ -6,7 +6,7 @@
 #include <bout/coordinates.hxx>
 #include <bout/mesh.hxx>
 #include <bout/utils.hxx> // for trim, strsplit
-
+#include <bout/yboundary_regions.hxx>
 #include <algorithm>
 #include <cmath>
 
@@ -40,10 +40,39 @@ Recycling::Recycling(std::string name, Options& alloptions, Solver*)
   // the advection component is in the finally() of evolve_pressure, so we must
   // recalculate it. This is only possible for sheath_boundary_simple where
   // gamma is known.
-  if (alloptions.isSection("sheath_boundary_simple")) {
+  if (mesh->isFci()) {
+    // Fci needs different sheath component
+    if (alloptions.isSection("sheath_boundary_fci")) {
+      has_sheath_boundary_simple = true;
+      if (alloptions["sheath_boundary_fci"]["gamma_i"].isSet()) {
+        gamma_i = alloptions["sheath_boundary_fci"]["gamma_i"];
+      } else {
+        gamma_i = 3.5; // Default value
+      }
+
+    } else {
+      has_sheath_boundary_simple = false;
+      gamma_i = 0.0;
+    }
+  } else {
+    if (alloptions.isSection("sheath_boundary_simple")) {
+      has_sheath_boundary_simple = true;
+      if (alloptions["sheath_boundary_simple"]["gamma_i"].isSet()) {
+        gamma_i = alloptions["sheath_boundary_simple"]["gamma_i"];
+      } else {
+        gamma_i = 3.5; // Default value
+      }
+    } else {
+      has_sheath_boundary_simple = false;
+      gamma_i = 0.0;
+    }
+  }
+
+  // Fci needs different sheath component
+  if (alloptions.isSection("sheath_boundary_fci")) {
     has_sheath_boundary_simple = true;
-    if (alloptions["sheath_boundary_simple"]["gamma_i"].isSet()) {
-      gamma_i = alloptions["sheath_boundary_simple"]["gamma_i"];
+    if (alloptions["sheath_boundary_fci"]["gamma_i"].isSet()) {
+      gamma_i = alloptions["sheath_boundary_fci"]["gamma_i"];
     } else {
       gamma_i = 3.5; // Default value
     }
@@ -178,6 +207,23 @@ Recycling::Recycling(std::string name, Options& alloptions, Solver*)
     neutral_pump = from_options["neutral_pump"]
                        .doc("Neutral pump enabled? Note, need location in grid file")
                        .withDefault<bool>(false);
+
+    // Guard against wrong use of inputs when run with Fci
+    if (mesh->isFci()) {
+      if (sol_recycle || pfr_recycle) {
+        throw BoutException(
+            "Only target_recycle is implemented in Fci. There is no strict domain "
+            "decomposition, specific regions can't be turned off!");
+      }
+
+      if (target_fast_recycle_fraction > 0.0) {
+        throw BoutException("Fast recycling is not implemented in Fci!");
+      }
+
+      if (neutral_pump) {
+        throw BoutException("Neutral pumps are not implemented in Fci!");
+      }
+    }
   }
 
   if (sol_recycle or pfr_recycle) {
@@ -235,201 +281,275 @@ void Recycling::transform_impl(GuardedOptions& state) {
     // Recycling at the divertor target plates
     if (target_recycle) {
 
-      if (!has_sheath_boundary_simple and (channel.target_fast_recycle_fraction > 0.0)) {
-        throw BoutException(
-            "Currently only sheath_boundary_simple is supported for fast recycling.");
-      }
+      if (N.isFci()) {
 
-      channel.target_recycle_density_source = 0.0;
-      channel.target_recycle_energy_source = 0.0;
+        channel.target_recycle_density_source = 0.0;
+        channel.target_recycle_energy_source = 0.0;
 
-      // Lower Y boundary
+        mesh->getCoordinates()->getYBoundary().iter([&](auto& pnt) {
+          // Only apply recycling to cells directly next to a wall
+          if (abs(pnt.offset()) == 1) {
+            const auto& i = pnt.ind();
 
-      for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
-        for (int jz = 0; jz < mesh->LocalNz; jz++) {
+            // Reproduce sheath advected particle flux from evolve_density
+            BoutReal flux = 0.25 * pnt.dir() * (pnt.current(N) + pnt.next(N))
+                            * (pnt.current(V) + pnt.next(V));
+            flux = std::max(flux, 0.0);
 
-          auto i = indexAt(Nn, r.ind, mesh->ystart, jz); // Final domain cell
-          auto ig = i.ym();                              // First guard cell
-          auto is = i.yp();                              // Second to last domain cell
+            BoutReal cellarea;
+            if (pnt.dir() > 0) {
+              cellarea = coord->cell_area_yhigh()[i];
+            } else {
+              cellarea = coord->cell_area_ylow()[i];
+            }
+            const BoutReal volume = coord->cell_volume()[i];
 
-          // Reproduce sheath advected particle flux from evolve_density
-          BoutReal flux = -0.5 * (N[i] + N[ig]) * 0.5 * (V[i] + V[ig]);
-          flux = std::max(flux, 0.0);
+            // If cell is a pump, overwrite multiplier with pump multiplier
+            BoutReal multiplier = channel.target_multiplier;
+            if ((is_pump[i] > 0.5) and (neutral_pump)) {
+              multiplier = channel.pump_multiplier;
+            }
 
-          BoutReal daparsheath = (J[i] + J[ig]) / (sqrt(g_22[i]) + sqrt(g_22[ig])) * 0.5
-                                 * (dx[i] + dx[ig]) * 0.5 * (dz[i] + dz[ig]);
-          BoutReal volume = J[i] * dx[i] * dy[i] * dz[i];
+            // Flow of recycled neutrals into domain [s-1]
+            BoutReal recycle_particle_flow = multiplier * flux * cellarea;
 
-          // If cell is a pump, overwrite multiplier with pump multiplier
-          BoutReal multiplier = channel.target_multiplier;
-          if ((is_pump[i] > 0.5) and (neutral_pump)) {
-            multiplier = channel.pump_multiplier;
+            const BoutReal nisheath = 0.5 * (pnt.current(N) + pnt.next(N));
+            const BoutReal tisheath = floor(0.5 * (pnt.current(T) + pnt.next(T)), 1e-5);
+            const BoutReal visheath = 0.5 * (pnt.current(V) + pnt.next(N));
+
+            BoutReal sheath_ion_heat_flow =
+                std::abs(gamma_i * nisheath * tisheath * visheath * cellarea / volume);
+
+            // Blend fast (ion energy) and thermal (constant energy) recycling
+            // Calculate returning neutral heat flow in [W]
+            BoutReal recycle_energy_flow =
+                sheath_ion_heat_flow * multiplier
+                    * channel.target_fast_recycle_energy_factor
+                    * channel.target_fast_recycle_fraction // Fast recycling part
+                + recycle_particle_flow * (1 - channel.target_fast_recycle_fraction)
+                      * channel.target_energy; // Thermal recycling part
+
+            // Calculate neutral pump neutral sinks due to neutral impingement
+            BoutReal pump_neutral_particle_sink = 0.0;
+            BoutReal pump_neutral_energy_sink = 0.0;
+
+            // Put recycling sources into diagnostic
+            // Put both recycling and neutral sources into state
+            channel.target_recycle_density_source[i] +=
+                recycle_particle_flow / volume; // [m^-3 s^-1] For diagnostic
+            density_source[i] +=
+                recycle_particle_flow / volume
+                - pump_neutral_particle_sink; // [m^-3 s^-1] For use in solver
+
+            channel.target_recycle_energy_source[i] += recycle_energy_flow / volume;
+            energy_source[i] += recycle_energy_flow / volume - pump_neutral_energy_sink;
           }
+        });
 
-          // Flow of recycled neutrals into domain [s-1]
-          BoutReal recycle_particle_flow = multiplier * flux * daparsheath;
+      } else {
 
-          // Reproduce sheath advected energy flux from evolve_pressure
-          BoutReal nisheath = (N[i] + N[ig]) * 0.5;
-          BoutReal tisheath = (T[i] + T[ig]) * 0.5;
-          BoutReal visheath = (V[i] + V[ig]) * 0.5;
-          BoutReal sheath_ion_heat_flow =
-              std::abs(gamma_i * nisheath * tisheath * visheath * daparsheath / volume);
-
-          // Blend fast (ion energy) and thermal (constant energy) recycling
-          // Calculate returning neutral heat flow in [W]
-          BoutReal recycle_energy_flow =
-              sheath_ion_heat_flow * multiplier
-                  * channel.target_fast_recycle_energy_factor
-                  * channel.target_fast_recycle_fraction // Fast recycling part
-              + recycle_particle_flow * (1 - channel.target_fast_recycle_fraction)
-                    * channel.target_energy; // Thermal recycling part
-
-          // Calculate neutral pump neutral sinks due to neutral impingement
-          BoutReal pump_neutral_particle_sink = 0.0;
-          BoutReal pump_neutral_energy_sink = 0.0;
-
-          // These are additional to particle sinks due to recycling
-          if ((is_pump[i] > 0.5) and (neutral_pump)) {
-
-            // Free boundary condition on Nn, Tn
-            // Used in this component only
-            BoutReal nnguard = SQ(Nn[i]) / Nnlim[is];
-            BoutReal tnguard = SQ(Tn[i]) / Tnlim[is];
-
-            // Calculate wall conditions
-            BoutReal nnsheath = 0.5 * (Nn[i] + nnguard);
-            BoutReal tnsheath = 0.5 * (Tn[i] + tnguard);
-            BoutReal v_th =
-                0.25 * sqrt(8 * tnsheath / (PI * AAn)); // Stangeby p.69 eqns. 2.21, 2.24
-
-            // Calculate particle and energy fluxes of neutrals hitting the pump
-            // Assume thermal velocity greater than perpendicular velocity and use it for
-            // flux calc
-            BoutReal pump_neutral_particle_flow = v_th * nnsheath * daparsheath; // [s^-1]
-            pump_neutral_particle_sink = pump_neutral_particle_flow / volume
-                                         * (1 - multiplier); // Particle sink [s^-1 m^-3]
-
-            BoutReal pump_neutral_energy_flow =
-                2.0 * tnsheath * v_th * nnsheath * daparsheath; // [W]
-            pump_neutral_energy_sink =
-                pump_neutral_energy_flow / volume * (1 - multiplier); // heatsink [W m^-3]
-
-            // Divide flows by volume to get sources
-            // Save to pump diagnostic
-            channel.pump_density_source[i] = -pump_neutral_particle_sink;
-            channel.pump_energy_source[i] = -pump_neutral_energy_sink;
-          }
-
-          // Put recycling sources into diagnostic
-          // (pump sink is a separate diagnostic).
-          // Put both recycling and neutral sources into state
-          channel.target_recycle_density_source[i] +=
-              recycle_particle_flow / volume; // [m^-3 s^-1] For diagnostic
-          density_source[i] +=
-              recycle_particle_flow / volume
-              - pump_neutral_particle_sink; // [m^-3 s^-1] For use in solver
-
-          channel.target_recycle_energy_source[i] += recycle_energy_flow / volume;
-          energy_source[i] += recycle_energy_flow / volume - pump_neutral_energy_sink;
+        if (!has_sheath_boundary_simple
+            and (channel.target_fast_recycle_fraction > 0.0)) {
+          throw BoutException(
+              "Currently only sheath_boundary_simple is supported for fast recycling.");
         }
-      }
 
-      // Upper Y boundary
+        channel.target_recycle_density_source = 0.0;
+        channel.target_recycle_energy_source = 0.0;
 
-      for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
+        // Lower Y boundary
 
-        for (int jz = 0; jz < mesh->LocalNz; jz++) {
-          // Flux through surface [normalised m^-2 s^-1], should be positive
-          auto i = indexAt(Nn, r.ind, mesh->yend, jz); // Final domain cell
-          auto ig = i.yp();                            // First guard cell
-          auto is = i.ym();                            // Second to last domain cell
+        for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
+          for (int jz = 0; jz < mesh->LocalNz; jz++) {
 
-          // Reproduce sheath advected particle flux from evolve_density
-          BoutReal flux = 0.5 * (N[i] + N[ig]) * 0.5 * (V[i] + V[ig]);
-          flux = std::max(flux, 0.0);
+            auto i = indexAt(Nn, r.ind, mesh->ystart, jz); // Final domain cell
+            auto ig = i.ym();                              // First guard cell
+            auto is = i.yp();                              // Second to last domain cell
 
-          BoutReal daparsheath = (J[i] + J[ig]) / (sqrt(g_22[i]) + sqrt(g_22[ig])) * 0.5
-                                 * (dx[i] + dx[ig]) * 0.5 * (dz[i] + dz[ig]);
+            // Reproduce sheath advected particle flux from evolve_density
+            BoutReal flux = -0.5 * (N[i] + N[ig]) * 0.5 * (V[i] + V[ig]);
+            flux = std::max(flux, 0.0);
 
-          BoutReal volume = J[i] * dx[i] * dy[i] * dz[i];
+            BoutReal daparsheath = (J[i] + J[ig]) / (sqrt(g_22[i]) + sqrt(g_22[ig])) * 0.5
+                                   * (dx[i] + dx[ig]) * 0.5 * (dz[i] + dz[ig]);
+            BoutReal volume = J[i] * dx[i] * dy[i] * dz[i];
 
-          // If cell is a pump, overwrite multiplier with pump multiplier
-          BoutReal multiplier = channel.target_multiplier;
-          if ((is_pump[i] > 0.5) and (neutral_pump)) {
-            multiplier = channel.pump_multiplier;
+            // If cell is a pump, overwrite multiplier with pump multiplier
+            BoutReal multiplier = channel.target_multiplier;
+            if ((is_pump[i] > 0.5) and (neutral_pump)) {
+              multiplier = channel.pump_multiplier;
+            }
+
+            // Flow of recycled neutrals into domain [s-1]
+            BoutReal recycle_particle_flow = multiplier * flux * daparsheath;
+
+            // Reproduce sheath advected energy flux from evolve_pressure
+            BoutReal nisheath = (N[i] + N[ig]) * 0.5;
+            BoutReal tisheath = (T[i] + T[ig]) * 0.5;
+            BoutReal visheath = (V[i] + V[ig]) * 0.5;
+            BoutReal sheath_ion_heat_flow =
+                std::abs(gamma_i * nisheath * tisheath * visheath * daparsheath / volume);
+
+            // Blend fast (ion energy) and thermal (constant energy) recycling
+            // Calculate returning neutral heat flow in [W]
+            BoutReal recycle_energy_flow =
+                sheath_ion_heat_flow * multiplier
+                    * channel.target_fast_recycle_energy_factor
+                    * channel.target_fast_recycle_fraction // Fast recycling part
+                + recycle_particle_flow * (1 - channel.target_fast_recycle_fraction)
+                      * channel.target_energy; // Thermal recycling part
+
+            // Calculate neutral pump neutral sinks due to neutral impingement
+            BoutReal pump_neutral_particle_sink = 0.0;
+            BoutReal pump_neutral_energy_sink = 0.0;
+
+            // These are additional to particle sinks due to recycling
+            if ((is_pump[i] > 0.5) and (neutral_pump)) {
+
+              // Free boundary condition on Nn, Tn
+              // Used in this component only
+              BoutReal nnguard = SQ(Nn[i]) / Nnlim[is];
+              BoutReal tnguard = SQ(Tn[i]) / Tnlim[is];
+
+              // Calculate wall conditions
+              BoutReal nnsheath = 0.5 * (Nn[i] + nnguard);
+              BoutReal tnsheath = 0.5 * (Tn[i] + tnguard);
+              BoutReal v_th =
+                  0.25
+                  * sqrt(8 * tnsheath / (PI * AAn)); // Stangeby p.69 eqns. 2.21, 2.24
+
+              // Calculate particle and energy fluxes of neutrals hitting the pump
+              // Assume thermal velocity greater than perpendicular velocity and use it for
+              // flux calc
+              BoutReal pump_neutral_particle_flow =
+                  v_th * nnsheath * daparsheath; // [s^-1]
+              pump_neutral_particle_sink =
+                  pump_neutral_particle_flow / volume
+                  * (1 - multiplier); // Particle sink [s^-1 m^-3]
+
+              BoutReal pump_neutral_energy_flow =
+                  2.0 * tnsheath * v_th * nnsheath * daparsheath; // [W]
+              pump_neutral_energy_sink = pump_neutral_energy_flow / volume
+                                         * (1 - multiplier); // heatsink [W m^-3]
+
+              // Divide flows by volume to get sources
+              // Save to pump diagnostic
+              channel.pump_density_source[i] = -pump_neutral_particle_sink;
+              channel.pump_energy_source[i] = -pump_neutral_energy_sink;
+            }
+
+            // Put recycling sources into diagnostic
+            // (pump sink is a separate diagnostic).
+            // Put both recycling and neutral sources into state
+            channel.target_recycle_density_source[i] +=
+                recycle_particle_flow / volume; // [m^-3 s^-1] For diagnostic
+            density_source[i] +=
+                recycle_particle_flow / volume
+                - pump_neutral_particle_sink; // [m^-3 s^-1] For use in solver
+
+            channel.target_recycle_energy_source[i] += recycle_energy_flow / volume;
+            energy_source[i] += recycle_energy_flow / volume - pump_neutral_energy_sink;
           }
+        }
 
-          // Flow of recycled neutrals into domain [s-1]
-          BoutReal recycle_particle_flow = multiplier * flux * daparsheath;
+        // Upper Y boundary
 
-          // Reproduce sheath advected energy flux from evolve_pressure
-          BoutReal nisheath = (N[i] + N[ig]) * 0.5;
-          BoutReal tisheath = (T[i] + T[ig]) * 0.5;
-          BoutReal visheath = (V[i] + V[ig]) * 0.5;
-          BoutReal sheath_ion_heat_flow =
-              std::abs(gamma_i * nisheath * tisheath * visheath * daparsheath / volume);
+        for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
 
-          // Blend fast (ion energy) and thermal (constant energy) recycling
-          // Calculate returning neutral heat flow in [W]
-          BoutReal recycle_energy_flow =
-              sheath_ion_heat_flow * multiplier
-                  * channel.target_fast_recycle_energy_factor
-                  * channel.target_fast_recycle_fraction // Fast recycling part
-              + recycle_particle_flow * (1 - channel.target_fast_recycle_fraction)
-                    * channel.target_energy; // Thermal recycling part
+          for (int jz = 0; jz < mesh->LocalNz; jz++) {
+            // Flux through surface [normalised m^-2 s^-1], should be positive
+            auto i = indexAt(Nn, r.ind, mesh->yend, jz); // Final domain cell
+            auto ig = i.yp();                            // First guard cell
+            auto is = i.ym();                            // Second to last domain cell
 
-          // Calculate neutral pump neutral sinks due to neutral impingement
-          BoutReal pump_neutral_particle_sink = 0.0;
-          BoutReal pump_neutral_energy_sink = 0.0;
+            // Reproduce sheath advected particle flux from evolve_density
+            BoutReal flux = 0.5 * (N[i] + N[ig]) * 0.5 * (V[i] + V[ig]);
+            flux = std::max(flux, 0.0);
 
-          // These are additional to particle sinks due to recycling
-          if ((is_pump[i] > 0.5) and (neutral_pump)) {
+            BoutReal daparsheath = (J[i] + J[ig]) / (sqrt(g_22[i]) + sqrt(g_22[ig])) * 0.5
+                                   * (dx[i] + dx[ig]) * 0.5 * (dz[i] + dz[ig]);
 
-            // Free boundary condition on Nn, Tn
-            // Used in this component only
-            BoutReal nnguard = SQ(Nn[i]) / Nnlim[is];
-            BoutReal tnguard = SQ(Tn[i]) / Tnlim[is];
+            BoutReal volume = J[i] * dx[i] * dy[i] * dz[i];
 
-            // Calculate wall conditions
-            BoutReal nnsheath = 0.5 * (Nn[i] + nnguard);
-            BoutReal tnsheath = 0.5 * (Tn[i] + tnguard);
-            BoutReal v_th =
-                0.25 * sqrt(8 * tnsheath / (PI * AAn)); // Stangeby p.69 eqns. 2.21, 2.24
+            // If cell is a pump, overwrite multiplier with pump multiplier
+            BoutReal multiplier = channel.target_multiplier;
+            if ((is_pump[i] > 0.5) and (neutral_pump)) {
+              multiplier = channel.pump_multiplier;
+            }
 
-            // Calculate particle and energy fluxes of neutrals hitting the pump
-            // Assume thermal velocity greater than perpendicular velocity and use it for
-            // flux calc
-            BoutReal pump_neutral_particle_flow = v_th * nnsheath * daparsheath; // [s^-1]
-            pump_neutral_particle_sink = pump_neutral_particle_flow / volume
-                                         * (1 - multiplier); // Particle sink [s^-1 m^-3]
+            // Flow of recycled neutrals into domain [s-1]
+            BoutReal recycle_particle_flow = multiplier * flux * daparsheath;
 
-            BoutReal pump_neutral_energy_flow =
-                2.0 * tnsheath * v_th * nnsheath * daparsheath; // [W]
-            pump_neutral_energy_sink =
-                pump_neutral_energy_flow / volume * (1 - multiplier); // heatsink [W m^-3]
+            // Reproduce sheath advected energy flux from evolve_pressure
+            BoutReal nisheath = (N[i] + N[ig]) * 0.5;
+            BoutReal tisheath = (T[i] + T[ig]) * 0.5;
+            BoutReal visheath = (V[i] + V[ig]) * 0.5;
+            BoutReal sheath_ion_heat_flow =
+                std::abs(gamma_i * nisheath * tisheath * visheath * daparsheath / volume);
 
-            // Divide flows by volume to get sources
-            // Save to pump diagnostic
-            channel.pump_density_source[i] = -pump_neutral_particle_sink;
-            channel.pump_energy_source[i] = -pump_neutral_energy_sink;
+            // Blend fast (ion energy) and thermal (constant energy) recycling
+            // Calculate returning neutral heat flow in [W]
+            BoutReal recycle_energy_flow =
+                sheath_ion_heat_flow * multiplier
+                    * channel.target_fast_recycle_energy_factor
+                    * channel.target_fast_recycle_fraction // Fast recycling part
+                + recycle_particle_flow * (1 - channel.target_fast_recycle_fraction)
+                      * channel.target_energy; // Thermal recycling part
+
+            // Calculate neutral pump neutral sinks due to neutral impingement
+            BoutReal pump_neutral_particle_sink = 0.0;
+            BoutReal pump_neutral_energy_sink = 0.0;
+
+            // These are additional to particle sinks due to recycling
+            if ((is_pump[i] > 0.5) and (neutral_pump)) {
+
+              // Free boundary condition on Nn, Tn
+              // Used in this component only
+              BoutReal nnguard = SQ(Nn[i]) / Nnlim[is];
+              BoutReal tnguard = SQ(Tn[i]) / Tnlim[is];
+
+              // Calculate wall conditions
+              BoutReal nnsheath = 0.5 * (Nn[i] + nnguard);
+              BoutReal tnsheath = 0.5 * (Tn[i] + tnguard);
+              BoutReal v_th =
+                  0.25
+                  * sqrt(8 * tnsheath / (PI * AAn)); // Stangeby p.69 eqns. 2.21, 2.24
+
+              // Calculate particle and energy fluxes of neutrals hitting the pump
+              // Assume thermal velocity greater than perpendicular velocity and use it for
+              // flux calc
+              BoutReal pump_neutral_particle_flow =
+                  v_th * nnsheath * daparsheath; // [s^-1]
+              pump_neutral_particle_sink =
+                  pump_neutral_particle_flow / volume
+                  * (1 - multiplier); // Particle sink [s^-1 m^-3]
+
+              BoutReal pump_neutral_energy_flow =
+                  2.0 * tnsheath * v_th * nnsheath * daparsheath; // [W]
+              pump_neutral_energy_sink = pump_neutral_energy_flow / volume
+                                         * (1 - multiplier); // heatsink [W m^-3]
+
+              // Divide flows by volume to get sources
+              // Save to pump diagnostic
+              channel.pump_density_source[i] = -pump_neutral_particle_sink;
+              channel.pump_energy_source[i] = -pump_neutral_energy_sink;
+            }
+
+            // Put recycling sources into diagnostic
+            // (pump sink is a separate diagnostic).
+            // Put both recycling and neutral sources into state
+            channel.target_recycle_density_source[i] +=
+                recycle_particle_flow / volume; // [m^-3 s^-1] For diagnostic
+            density_source[i] +=
+                recycle_particle_flow / volume
+                - pump_neutral_particle_sink; // [m^-3 s^-1] For use in solver
+
+            channel.target_recycle_energy_source[i] += recycle_energy_flow / volume;
+            energy_source[i] += recycle_energy_flow / volume - pump_neutral_energy_sink;
           }
-
-          // Put recycling sources into diagnostic
-          // (pump sink is a separate diagnostic).
-          // Put both recycling and neutral sources into state
-          channel.target_recycle_density_source[i] +=
-              recycle_particle_flow / volume; // [m^-3 s^-1] For diagnostic
-          density_source[i] +=
-              recycle_particle_flow / volume
-              - pump_neutral_particle_sink; // [m^-3 s^-1] For use in solver
-
-          channel.target_recycle_energy_source[i] += recycle_energy_flow / volume;
-          energy_source[i] += recycle_energy_flow / volume - pump_neutral_energy_sink;
         }
       }
     }
-
     // Get edge particle and heat for the species being recycled
     if (sol_recycle or pfr_recycle) {
 
