@@ -19,7 +19,14 @@ COLORS = {"ion-pressure": "tab:blue", "ion-energy": "tab:orange"}
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("directory", type=Path)
+    cli.add_argument(
+        "-p", "--publication", action="store_true", help="Publication format"
+    )
     args = cli.parse_args()
+
+    # Smaller figures for publication so the labels are larger
+    figsize = (6, 4) if args.publication else (8, 5)
+
     runs = []
     for formulation in COLORS:
         for path in sorted((args.directory / formulation).glob("*x*")):
@@ -132,19 +139,25 @@ def main():
     output = args.directory / "plots"
     output.mkdir(exist_ok=True)
     channels = {
-        "electron_thermal": ("electron-thermal-change.pdf", "Electron thermal"),
+        "electron_thermal": ("electron-thermal-change.pdf", "Electron thermal", True),
         "ion_pressure_thermal": (
             "ion-thermal-change.pdf",
             r"Ion thermal ($P_i$)",
+            not args.publication,  # Turn off for publication
         ),
         "ion_perpendicular": (
             "ion-perpendicular-change.pdf",
             r"Ion perpendicular kinetic ($\phi + \psi$)",
+            not args.publication,
         ),
-        "energy": ("total-energy-change.pdf", "Total energy"),
+        "energy": (
+            "total-energy-change.pdf",
+            "Total energy",
+            not args.publication,
+        ),
     }
-    for channel, (filename, label) in channels.items():
-        fig, ax = plt.subplots(figsize=(8, 5), layout="constrained")
+    for channel, (filename, label, add_legend) in channels.items():
+        fig, ax = plt.subplots(figsize=figsize, layout="constrained")
         for run in runs:
             energy = run["history"][channel]
             if channel != "ion_perpendicular":
@@ -159,16 +172,19 @@ def main():
         ax.axhline(0, color="black", linewidth=0.6)
         ax.set(
             xlabel="Time [ms]",
-            title=label,
+            title=label
+            if not args.publication
+            else None,  # Turn off title for publication
             ylabel=r"Energy [$\mu$J]"
             if channel == "ion_perpendicular"
             else r"Energy change [$\mu$J]",
         )
-        ax.legend()
+        if add_legend:
+            ax.legend(ncols=2)
         fig.savefig(output / filename)
         plt.close(fig)
     title = f"Comparison at {comparison * 1e3:.3f} ms"
-    fig, ax = plt.subplots(figsize=(8, 5), layout="constrained")
+    fig, ax = plt.subplots(figsize=figsize, layout="constrained")
     for formulation, color in COLORS.items():
         group = [run for run in runs if run["formulation"] == formulation]
         changes = [
@@ -191,7 +207,7 @@ def main():
     ax.set(
         xlabel=r"Cell spacing $\Delta x$",
         ylabel=r"Ion thermal energy change [$\mu$J]",
-        title=title,
+        title=title if not args.publication else None,
         xticks=spacings,
         xticklabels=[spacing_labels[dx] for dx in spacings],
     )
@@ -209,7 +225,7 @@ def main():
             ]
     title = rf"$\phi$ comparison at $t={convergence_time * 1e3:.3f}$ ms"
     for norm in ("l2", "linf"):
-        fig, ax = plt.subplots(figsize=(8, 5), layout="constrained")
+        fig, ax = plt.subplots(figsize=figsize, layout="constrained")
         ax.set_xscale("log")
         ax.set_yscale("log")
         for formulation, color in COLORS.items():
@@ -239,7 +255,7 @@ def main():
             except ValueError as error:
                 print(f"{formulation} {norm}: no fit ({error})")
             else:
-                fit_x = np.geomspace(spacing[-3], spacing[-2], 50)
+                fit_x = np.geomspace(spacing[-2], spacing[0], 2)
                 ax.loglog(
                     fit_x,
                     values[-2] * (fit_x / spacing[-2]) ** order,
@@ -248,10 +264,10 @@ def main():
                 )
         ax.set(
             xlabel=r"Cell spacing $\Delta x$",
-            ylabel="RMS potential difference [V]"
+            ylabel=r"$l_2$ potential difference [V]"
             if norm == "l2"
-            else "Maximum potential difference [V]",
-            title=title,
+            else r"$l_\infty$ potential difference [V]",
+            title=title if not args.publication else None,
             xticks=spacings,
             xticklabels=[spacing_labels[dx] for dx in spacings],
         )
