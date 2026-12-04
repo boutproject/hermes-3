@@ -438,6 +438,7 @@ if(HERMES_TESTS)
   hermes_add_integrated_test(1D-conduction-fci REQUIRES BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(1D-golden-answer-fci REQUIRES BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(2D-neutrals-nomomentum-fci REQUIRES
+  hermes_add_integrated_test(1D-neutral-recycling-fci REQUIRES
                              BOUT_USE_METRIC_3D)
 
   option(HERMES_UNIT_TESTS "Build the unit tests" ON)
