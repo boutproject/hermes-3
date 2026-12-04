@@ -9,6 +9,7 @@
 #include <bout/invert_laplace.hxx>
 
 #include "component.hxx"
+#include "hermes_utils.hxx"
 
 /// Evolve density, parallel momentum and pressure
 /// for a neutral gas species with cross-field diffusion
@@ -38,6 +39,10 @@ private:
   Field3D Vn;                     ///< Neutral parallel velocity
   Field3D Tn;                     ///< Neutral temperature
   Field3D Nnlim, Pnlim, logPnlim; // Limited in regions of low density
+  // Count RHS evaluations where Nn <= 0 and Nn <= density_floor
+  AtOrBelowCounter Nn_nonpositive, Nn_below_floor;
+  // Count RHS evaluations where Pn <= 0 and Pn <= pressure_floor
+  AtOrBelowCounter Pn_nonpositive, Pn_below_floor;
 
   BoutReal AA; ///< Atomic mass (proton = 1)
 
