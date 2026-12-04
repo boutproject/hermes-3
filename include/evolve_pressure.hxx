@@ -93,9 +93,6 @@ private:
   BoutReal hyper_z;   ///< Hyper-diffusion
   BoutReal hyper_z_T; ///< 4th-order dissipation in T
 
-  BoutReal T_lowsource;
-  BoutReal lowsource_scale;
-
   bool diagnose;                 ///< Output additional diagnostics?
   bool enable_precon;            ///< Enable preconditioner?
   BoutReal source_normalisation; ///< Normalisation factor [Pa/s]

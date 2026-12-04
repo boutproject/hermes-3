@@ -1926,20 +1926,3 @@ inline BoutReal dagp_fv::zflux(const Field3D& a, const Field3D& f, const Ind3D& 
   return -(fac_ZX[i] * dx + fac_ZZ[i] * dz) * av;
 }
 } // namespace FCI
-
-Field3D low_sourceterm(const Field3D& f, const BoutReal lowvalue,
-                       const BoutReal scalefactor, const bool exponential) {
-
-  Field3D result = 0.0;
-  BOUT_FOR(i, f.getRegion("RGN_NOY")) {
-
-    BoutReal ratio = lowvalue / f[i];
-
-    BoutReal q = std::clamp((ratio - 1.0) / 0.2, 0.0, 1.0);
-
-    BoutReal smooth = 3.0 * q * q - 2.0 * q * q * q;
-
-    result[i] = smooth * (ratio - 1.0) / scalefactor;
-  }
-  return result;
-}

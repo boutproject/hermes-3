@@ -103,9 +103,6 @@ EvolveDensity::EvolveDensity(std::string name, Options& alloptions, Solver* solv
   const BoutReal Nnorm = units["inv_meters_cubed"];
   const BoutReal Omega_ci = 1. / units["seconds"].as<BoutReal>();
 
-  n_lowsource = options["n_lowsource"].withDefault(-1.0) / Nnorm;
-  lowsource_scale = options["lowsource_scale"].withDefault(1e-6) * Omega_ci;
-
   auto& n_options = alloptions[std::string("N") + name];
   source_time_dependent = n_options["source_time_dependent"]
                               .doc("Use a time-dependent source?")
@@ -322,11 +319,6 @@ void EvolveDensity::finally(const Options& state) {
   if (hyper_z > 0.) {
     auto* coord = N.getCoordinates();
     ddt(N) -= hyper_z * SQ(SQ(coord->dz())) * D4DZ4(N);
-  }
-
-  if (n_lowsource > 0.0) {
-    Field3D lowsource_term = low_sourceterm(N, n_lowsource, lowsource_scale, false);
-    ddt(N) += lowsource_term;
   }
 
   // Collect the external source from above with all the sources from
