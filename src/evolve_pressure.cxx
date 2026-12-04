@@ -327,9 +327,12 @@ void EvolvePressure::finally(const Options& state) {
       // Viscous heating coming from numerical viscosity from the Lax flux
       const Field3D Nlim = softFloor(N, density_floor);
       const BoutReal AA = get<BoutReal>(species["AA"]); // Atomic mass
+      // Same limiter as Div_par_fvv in evolve_momentum and Div_par_mod in the density
+      // equation, so the heating is computed from the fluxes those equations used
       Sp_nvh = (2. / 3) * AA
-               * FV::Div_par_fvv_heating(Nlim, V, fastest_wave, flow_ylow_viscous_heating,
-                                         fix_momentum_boundary_flux);
+               * FV::Div_par_fvv_heating<hermes::Limiter>(
+                   Nlim, V, fastest_wave, flow_ylow_viscous_heating,
+                   fix_momentum_boundary_flux);
       flow_ylow_viscous_heating *= AA;
       flow_ylow += flow_ylow_viscous_heating;
       if (numerical_viscous_heating) {
