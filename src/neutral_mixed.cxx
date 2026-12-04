@@ -20,6 +20,7 @@
 #include "../include/hermes_utils.hxx"
 #include "../include/neutral_mixed.hxx"
 #include "../include/permissions.hxx"
+#include <bout/yboundary_regions.hxx>
 
 #include <algorithm>
 #include <string>
@@ -63,6 +64,15 @@ BoutReal apply_limiter(BoutReal unlimited, BoutReal max,
                  -1.0 / flux_limiter_sharpness);
   }
 }
+
+Field3D Div_a_Grad_perp_all(Field3D& a, Field3D& f, Field3D& flow_xlow,
+                            Field3D& flow_ylow, std::shared_ptr<FCI::dagp_fv> dagpop) {
+
+  if (a.isFci()) {
+    return (*dagpop)(a, f, flow_xlow, flow_ylow, false);
+  }
+  return Div_a_Grad_perp_flows(a, f, flow_xlow, flow_ylow);
+}
 } // namespace
 
 NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver* solver)
@@ -81,6 +91,10 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
   ASSERT0(mesh->xstart > 0);
 
   auto& options = alloptions[name];
+
+  isMMS = options["isMMS"]
+              .doc("Is this MMS? Turns off certain code that destroys MMS convergence!")
+              .withDefault<bool>(false);
 
   // Evolving variables e.g name is "h" or "h+"
   solver->add(Nn, std::string("N") + name);
@@ -332,30 +346,35 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
   mesh->get(density_source, std::string("N") + name + "_src");
   // Allow the user to override the source
   density_source =
-      alloptions[std::string("N") + name]["source"]
-          .doc("Source term in ddt(N" + name + std::string("). Units [m^-3/s]"))
-          .withDefault(density_source)
-      / density_norm;
+      isMMS
+          ? Field3D{0.0}
+          : alloptions[std::string("N") + name]["source"]
+                    .doc("Source term in ddt(N" + name + std::string("). Units [m^-3/s]"))
+                    .withDefault(density_source)
+                / density_norm;
 
   // Try to read the pressure source from the mesh
   // Units of Pascals per second
   pressure_source = 0.0;
   mesh->get(pressure_source, std::string("P") + name + "_src");
   // Allow the user to override the source
-  pressure_source = alloptions[std::string("P") + name]["source"]
-                        .doc(std::string("Source term in ddt(P") + name
-                             + std::string("). Units [N/m^2/s]"))
-                        .withDefault(pressure_source)
-                    / pressure_norm;
+  pressure_source = isMMS ? Field3D{0.0}
+                          : alloptions[std::string("P") + name]["source"]
+                                    .doc(std::string("Source term in ddt(P") + name
+                                         + std::string("). Units [N/m^2/s]"))
+                                    .withDefault(pressure_source)
+                                / pressure_norm;
   // Try to read the momentum source from the mesh
   momentum_source = 0.0;
   mesh->get(momentum_source, fmt::format("NV{}_src", name));
   // Allow the user to override the source
   momentum_source =
-      alloptions[fmt::format("NV{}", name)]["source"]
-          .doc(fmt::format("Source term in ddt(NV{}). Units [kg m^-2 s^-2]", name))
-          .withDefault(momentum_source)
-      / momentum_norm;
+      isMMS ? Field3D{0.0}
+            : alloptions[fmt::format("NV{}", name)]["source"]
+                      .doc(fmt::format("Source term in ddt(NV{}). Units [kg m^-2 s^-2]",
+                                       name))
+                      .withDefault(momentum_source)
+                  / momentum_norm;
   // need some normalisation convention here
 
   // Default base boundary condition definition
@@ -423,6 +442,10 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
     setPermissions(readOnly("time"));
   }
 
+  if (mesh->isFci()) {
+    dagp_op = FCI::getDagp_fv(mesh, meters);
+  }
+
   substitutePermissions("name", {name});
   substitutePermissions(
       "outputs", {"AA", "density", "pressure", "temperature", "momentum", "velocity"});
@@ -430,11 +453,23 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
 
 void NeutralMixed::transform_impl(GuardedOptions& state) {
 
-  mesh->communicate(Nn, Pn, NVn);
+  // Set boundary conditions otherwise the interpolation is potentially wrong
+  if (mesh->isFci()) {
+    Nn.applyBoundary();
+    Pn.applyBoundary();
+    NVn.applyBoundary();
+  }
 
-  Nn.clearParallelSlices();
-  Pn.clearParallelSlices();
-  NVn.clearParallelSlices();
+  mesh->communicate(Nn, Pn, NVn);
+  if (!mesh->isFci()) {
+    Nn.clearParallelSlices();
+    Pn.clearParallelSlices();
+    NVn.clearParallelSlices();
+  } else {
+    Nn.applyParallelBoundary();
+    Pn.applyParallelBoundary();
+    NVn.applyParallelBoundary();
+  }
 
   Nn = floor(Nn, 0.0);
   Pn = floor(Pn, 0.0);
@@ -442,65 +477,93 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
   // Nnlim Used where division by neutral density is needed
   Nnlim = softFloor(Nn, density_floor);
   Tn = Pn / Nnlim;
-  Tn.applyBoundary();
-
   Vn = NVn / (AA * Nnlim);
-  Vn.applyBoundary();
-  NVn.applyBoundary();
+
+  if (!isMMS) {
+    Tn.applyBoundary();
+    Vn.applyBoundary();
+    NVn.applyBoundary();
+  }
 
   /////////////////////////////////////////////////////
   // Parallel boundary conditions
   TRACE("Neutral boundary conditions");
 
-  if (sheath_ydown) {
-    for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
-      for (int jz = 0; jz < mesh->LocalNz; jz++) {
-        // Free boundary (constant gradient) density
-        const BoutReal nnwall = std::max(
-            0.5 * (3. * Nn(r.ind, mesh->ystart, jz) - Nn(r.ind, mesh->ystart + 1, jz)),
-            0.0);
+  // Fci version
+  if (mesh->isFci()) {
+    // Translate FA one-to-one to Fci
+    mesh->getCoordinates()->getYBoundary().iter([&](auto& pnt) {
+      const BoutReal nnwall = std::max(0.5 * (3.0 * pnt.current(Nn) - pnt.prev(Nn)), 0.0);
+      const BoutReal tnwall = pnt.current(Tn);
 
-        const BoutReal tnwall = Tn(r.ind, mesh->ystart, jz);
+      pnt.next(Nn) = 2.0 * nnwall - pnt.current(Nn);
 
-        Nn(r.ind, mesh->ystart - 1, jz) = 2 * nnwall - Nn(r.ind, mesh->ystart, jz);
+      // Zero gradient temperature, heat flux added later
+      pnt.next(Tn) = tnwall;
 
-        // Zero gradient temperature, heat flux added later
-        Tn(r.ind, mesh->ystart - 1, jz) = tnwall;
+      // Set pressure consistent at the boundary
+      // Pn(r.ind, mesh->ystart - 1, jz) =
+      //     2. * nnwall * tnwall - Pn(r.ind, mesh->ystart, jz);
 
-        // Set pressure consistent at the boundary
-        // Pn(r.ind, mesh->ystart - 1, jz) =
-        //     2. * nnwall * tnwall - Pn(r.ind, mesh->ystart, jz);
+      // Zero-gradient pressure
+      pnt.next(Pn) = pnt.current(Pn);
 
-        // Zero-gradient pressure
-        Pn(r.ind, mesh->ystart - 1, jz) = Pn(r.ind, mesh->ystart, jz);
+      // No flow into wall
+      pnt.next(Vn) = -pnt.current(Vn);
+      pnt.next(NVn) = -pnt.current(NVn);
+    });
+  } else { // Non-Fci version
+    if (sheath_ydown) {
+      for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
+        for (int jz = 0; jz < mesh->LocalNz; jz++) {
+          // Free boundary (constant gradient) density
+          const BoutReal nnwall = std::max(
+              0.5 * (3. * Nn(r.ind, mesh->ystart, jz) - Nn(r.ind, mesh->ystart + 1, jz)),
+              0.0);
 
-        // No flow into wall
-        Vn(r.ind, mesh->ystart - 1, jz) = -Vn(r.ind, mesh->ystart, jz);
-        NVn(r.ind, mesh->ystart - 1, jz) = -NVn(r.ind, mesh->ystart, jz);
+          const BoutReal tnwall = Tn(r.ind, mesh->ystart, jz);
+
+          Nn(r.ind, mesh->ystart - 1, jz) = 2 * nnwall - Nn(r.ind, mesh->ystart, jz);
+
+          // Zero gradient temperature, heat flux added later
+          Tn(r.ind, mesh->ystart - 1, jz) = tnwall;
+
+          // Set pressure consistent at the boundary
+          // Pn(r.ind, mesh->ystart - 1, jz) =
+          //     2. * nnwall * tnwall - Pn(r.ind, mesh->ystart, jz);
+
+          // Zero-gradient pressure
+          Pn(r.ind, mesh->ystart - 1, jz) = Pn(r.ind, mesh->ystart, jz);
+
+          // No flow into wall
+          Vn(r.ind, mesh->ystart - 1, jz) = -Vn(r.ind, mesh->ystart, jz);
+          NVn(r.ind, mesh->ystart - 1, jz) = -NVn(r.ind, mesh->ystart, jz);
+        }
       }
     }
-  }
 
-  if (sheath_yup) {
-    for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
-      for (int jz = 0; jz < mesh->LocalNz; jz++) {
-        // Free boundary (constant gradient) density
-        const BoutReal nnwall = std::max(
-            0.5 * (3. * Nn(r.ind, mesh->yend, jz) - Nn(r.ind, mesh->yend - 1, jz)), 0.0);
+    if (sheath_yup) {
+      for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
+        for (int jz = 0; jz < mesh->LocalNz; jz++) {
+          // Free boundary (constant gradient) density
+          const BoutReal nnwall = std::max(
+              0.5 * (3. * Nn(r.ind, mesh->yend, jz) - Nn(r.ind, mesh->yend - 1, jz)),
+              0.0);
 
-        const BoutReal tnwall = Tn(r.ind, mesh->yend, jz);
+          const BoutReal tnwall = Tn(r.ind, mesh->yend, jz);
 
-        Nn(r.ind, mesh->yend + 1, jz) = 2 * nnwall - Nn(r.ind, mesh->yend, jz);
+          Nn(r.ind, mesh->yend + 1, jz) = 2 * nnwall - Nn(r.ind, mesh->yend, jz);
 
-        // Zero gradient temperature, heat flux added later
-        Tn(r.ind, mesh->yend + 1, jz) = tnwall;
+          // Zero gradient temperature, heat flux added later
+          Tn(r.ind, mesh->yend + 1, jz) = tnwall;
 
-        // Zero-gradient pressure
-        Pn(r.ind, mesh->yend + 1, jz) = Pn(r.ind, mesh->yend, jz);
+          // Zero-gradient pressure
+          Pn(r.ind, mesh->yend + 1, jz) = Pn(r.ind, mesh->yend, jz);
 
-        // No flow into wall
-        Vn(r.ind, mesh->yend + 1, jz) = -Vn(r.ind, mesh->yend, jz);
-        NVn(r.ind, mesh->yend + 1, jz) = -NVn(r.ind, mesh->yend, jz);
+          // No flow into wall
+          Vn(r.ind, mesh->yend + 1, jz) = -Vn(r.ind, mesh->yend, jz);
+          NVn(r.ind, mesh->yend + 1, jz) = -NVn(r.ind, mesh->yend, jz);
+        }
       }
     }
   }
@@ -542,7 +605,11 @@ void NeutralMixed::finally(const Options& state) {
   // Pnlim used where positivity of Pn is required
   Pnlim = softFloor(Pn, pressure_floor);
   logPnlim = log(Pnlim);
-  logPnlim.applyBoundary();
+
+  if (!isMMS) {
+    logPnlim.applyBoundary();
+  }
+
   ///////////////////////////////////////////////////////
   // Calculate cross-field diffusion from collision frequency
   //
@@ -778,8 +845,12 @@ void NeutralMixed::finally(const Options& state) {
 
   // Communicate Dnn before potentially using it to derive kappa and eta
   mesh->communicate(Dnn);
-  Dnn.clearParallelSlices();
-  Dnn.applyBoundary();
+  if (!mesh->isFci()) {
+    Dnn.clearParallelSlices();
+  }
+  if (!isMMS) {
+    Dnn.applyBoundary();
+  }
 
   // If limiters are combined, derive conduction and viscosity from Dnn
   if (combined_limiters) {
@@ -800,55 +871,69 @@ void NeutralMixed::finally(const Options& state) {
   // Apply boundary conditions
   // Note: these are defined using .setBoundary() in constructor
   mesh->communicate(kappa_n_unlimited);
-  kappa_n_unlimited.clearParallelSlices();
-  kappa_n_unlimited.applyBoundary();
 
   mesh->communicate(kappa_n_perp);
-  kappa_n_perp.clearParallelSlices();
-  kappa_n_perp.applyBoundary();
 
   mesh->communicate(kappa_n_par);
-  kappa_n_par.clearParallelSlices();
-  kappa_n_par.applyBoundary();
 
   mesh->communicate(eta_n_unlimited);
-  eta_n_unlimited.clearParallelSlices();
-  eta_n_unlimited.applyBoundary();
 
   mesh->communicate(eta_n_perp);
-  eta_n_perp.clearParallelSlices();
-  eta_n_perp.applyBoundary();
 
   mesh->communicate(eta_n_par);
-  eta_n_par.clearParallelSlices();
-  eta_n_par.applyBoundary();
+
+  if (!mesh->isFci()) {
+    kappa_n_unlimited.clearParallelSlices();
+    kappa_n_perp.clearParallelSlices();
+    kappa_n_par.clearParallelSlices();
+    eta_n_unlimited.clearParallelSlices();
+    eta_n_perp.clearParallelSlices();
+    eta_n_par.clearParallelSlices();
+  }
+
+  if (!isMMS) {
+    kappa_n_unlimited.applyBoundary();
+    kappa_n_perp.applyBoundary();
+    kappa_n_par.applyBoundary();
+    eta_n_unlimited.applyBoundary();
+    eta_n_perp.applyBoundary();
+    eta_n_par.applyBoundary();
+  }
 
   // Neutral diffusion parameters have the same boundary condition as Dnn
   DnnNn = Dnn * Nnlim;
   DnnPn = Dnn * Pnlim;
   DnnNVn = Dnn * NVn;
 
-  DnnPn.applyBoundary();
-  DnnNn.applyBoundary();
-  DnnNVn.applyBoundary();
+  if (!isMMS) {
+    DnnPn.applyBoundary();
+    DnnNn.applyBoundary();
+    DnnNVn.applyBoundary();
+  }
 
   // Hardcode sheath BCs
   // Override all diffusion coefficient BCs to be zero at targets if sheath is enabled.
   // Heat fluxes through the sheath are handled by the neutral_boundary component.
   auto zero_at_boundary = [&](Field3D& f) {
-    // ydown boundary
-    if (sheath_ydown) {
-      for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
-        for (int jz = 0; jz < mesh->LocalNz; jz++) {
-          f(r.ind, mesh->ystart - 1, jz) = -f(r.ind, mesh->ystart, jz);
+    if (f.isFci()) {
+      mesh->getCoordinates()->getYBoundary().iter(
+          [&](auto& pnt) { pnt.next(f) = -pnt.current(f); });
+
+    } else {
+      // ydown boundary
+      if (sheath_ydown) {
+        for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
+          for (int jz = 0; jz < mesh->LocalNz; jz++) {
+            f(r.ind, mesh->ystart - 1, jz) = -f(r.ind, mesh->ystart, jz);
+          }
         }
       }
-    }
-    // yup boundary
-    if (sheath_yup) {
-      for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
-        for (int jz = 0; jz < mesh->LocalNz; jz++) {
-          f(r.ind, mesh->yend + 1, jz) = -f(r.ind, mesh->yend, jz);
+      // yup boundary
+      if (sheath_yup) {
+        for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
+          for (int jz = 0; jz < mesh->LocalNz; jz++) {
+            f(r.ind, mesh->yend + 1, jz) = -f(r.ind, mesh->yend, jz);
+          }
         }
       }
     }
@@ -892,7 +977,8 @@ void NeutralMixed::finally(const Options& state) {
     ddt(Nn) +=
         Div_a_Grad_perp_nonorthog(DnnNn, logPnlim, pf_adv_perp_xlow, pf_adv_perp_ylow);
   } else {
-    ddt(Nn) += Div_a_Grad_perp_flows(DnnNn, logPnlim, pf_adv_perp_xlow, pf_adv_perp_ylow);
+    ddt(Nn) +=
+        Div_a_Grad_perp_all(DnnNn, logPnlim, pf_adv_perp_xlow, pf_adv_perp_ylow, dagp_op);
   }
 
   Sn = density_source; // Save for possible output
@@ -916,9 +1002,9 @@ void NeutralMixed::finally(const Options& state) {
         (5. / 3)
         * Div_a_Grad_perp_nonorthog(DnnPn, logPnlim, ef_adv_perp_xlow, ef_adv_perp_ylow);
   } else {
-    ddt(Pn) +=
-        (5. / 3)
-        * Div_a_Grad_perp_flows(DnnPn, logPnlim, ef_adv_perp_xlow, ef_adv_perp_ylow);
+    ddt(Pn) += (5. / 3)
+               * Div_a_Grad_perp_all(DnnPn, logPnlim, ef_adv_perp_xlow, ef_adv_perp_ylow,
+                                     dagp_op);
   }
 
   // The factor here is 5/2 as we're advecting internal energy and pressure.
@@ -939,9 +1025,9 @@ void NeutralMixed::finally(const Options& state) {
                  * Div_a_Grad_perp_nonorthog(kappa_n_perp, Tn, ef_cond_perp_xlow,
                                              ef_cond_perp_ylow);
     } else {
-      ddt(Pn) +=
-          (2. / 3)
-          * Div_a_Grad_perp_flows(kappa_n_perp, Tn, ef_cond_perp_xlow, ef_cond_perp_ylow);
+      ddt(Pn) += (2. / 3)
+                 * Div_a_Grad_perp_all(kappa_n_perp, Tn, ef_cond_perp_xlow,
+                                       ef_cond_perp_ylow, dagp_op);
     }
 
     // The factor here is likely 3/2 as this is pure energy flow, but needs checking.
@@ -973,8 +1059,8 @@ void NeutralMixed::finally(const Options& state) {
       ddt(NVn) +=
           Div_a_Grad_perp_nonorthog(DnnNVn, logPnlim, mf_adv_perp_xlow, mf_adv_perp_ylow);
     } else {
-      ddt(NVn) +=
-          Div_a_Grad_perp_flows(DnnNVn, logPnlim, mf_adv_perp_xlow, mf_adv_perp_ylow);
+      ddt(NVn) += Div_a_Grad_perp_all(DnnNVn, logPnlim, mf_adv_perp_xlow,
+                                      mf_adv_perp_ylow, dagp_op);
     }
 
     if (neutral_viscosity) {
@@ -996,8 +1082,8 @@ void NeutralMixed::finally(const Options& state) {
         viscosity_source += Div_a_Grad_perp_nonorthog(eta_n_perp, Vn, mf_visc_perp_xlow,
                                                       mf_visc_perp_ylow);
       } else {
-        viscosity_source +=
-            Div_a_Grad_perp_flows(eta_n_perp, Vn, mf_visc_perp_xlow, mf_visc_perp_ylow);
+        viscosity_source += Div_a_Grad_perp_all(eta_n_perp, Vn, mf_visc_perp_xlow,
+                                                mf_visc_perp_ylow, dagp_op);
       }
 
       ddt(NVn) += viscosity_source;

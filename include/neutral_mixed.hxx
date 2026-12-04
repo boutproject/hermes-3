@@ -6,9 +6,9 @@
 #include <memory>
 #include <string>
 
-#include <bout/invert_laplace.hxx>
-
+#include "../include/div_ops.hxx"
 #include "component.hxx"
+#include <bout/invert_laplace.hxx>
 
 /// Evolve density, parallel momentum and pressure
 /// for a neutral gas species with cross-field diffusion
@@ -34,10 +34,10 @@ struct NeutralMixed : public NamedComponent<NeutralMixed> {
 private:
   std::string name; ///< Species name
 
-  Field3D Nn, Pn, NVn;            // Density, pressure and parallel momentum
-  Field3D Vn;                     ///< Neutral parallel velocity
-  Field3D Tn;                     ///< Neutral temperature
-  Field3D Nnlim, Pnlim, logPnlim; // Limited in regions of low density
+  Field3DParallel Nn, Pn, NVn;            // Density, pressure and parallel momentum
+  Field3DParallel Vn;                     ///< Neutral parallel velocity
+  Field3DParallel Tn;                     ///< Neutral temperature
+  Field3DParallel Nnlim, Pnlim, logPnlim; // Limited in regions of low density
 
   BoutReal AA; ///< Atomic mass (proton = 1)
 
@@ -47,8 +47,8 @@ private:
   Field3D nu;                    ///< Collisionality to use for diffusion
   Field3D Dnn;                   ///< Diffusion coefficient
   Field3D Dnn_unlimited, Dmax;   ///< Unlimited and max Dnn
-  Field3D DnnNn, DnnPn, DnnTn, DnnNVn; ///< Used for operators
-  bool combined_limiters;              ///< Derive kappa, eta limiters from Dnn
+  Field3DParallel DnnNn, DnnPn, DnnTn, DnnNVn; ///< Used for operators
+  bool combined_limiters;                      ///< Derive kappa, eta limiters from Dnn
   BoutReal flux_limit_adv;         ///< Advective flux limit, fraction of free streaming
   BoutReal flux_limit_cond_perp;   ///< Perpendicular conductive flux limit
   BoutReal flux_limit_cond_par;    ///< Parallel conductive flux limit
@@ -73,7 +73,7 @@ private:
 
   bool sheath_ydown, sheath_yup;
   bool zero_sheath_conductivity, zero_sheath_viscosity;
-
+  bool isMMS;             ///< Flag to turn of certain code that destroys MMS convergence
   BoutReal density_floor; ///< Minimum Nn used when dividing NVn by Nn to get Vn.
   BoutReal temperature_floor;
   BoutReal pressure_floor; ///< Minimum Pn used when dividing Pn by Nn to get Tn.
@@ -92,10 +92,14 @@ private:
   /// the limited ones are not, because the parallel and perpendicular limiters
   /// use different gradients and may use different flux limit fractions.
   Field3D kappa_n_unlimited, eta_n_unlimited;
-  Field3D kappa_n_perp, kappa_n_par;         ///< Limited neutral conduction
-  Field3D eta_n_perp, eta_n_par;             ///< Limited neutral viscosity
-  Field3D kappa_n_max_perp, kappa_n_max_par; ///< Free-streaming conduction caps
-  Field3D eta_n_max_perp, eta_n_max_par;     ///< Free-streaming viscosity caps
+  Field3D kappa_n_perp;     ///< Limited neutral perpendicular conduction
+  Field3D kappa_n_par;      ///< Limited neutral parallel conduction
+  Field3D eta_n_perp;       ///< Limited neutral perpendicular viscosity
+  Field3D eta_n_par;        ///< Limited neutral parallel viscosity
+  Field3D kappa_n_max_perp; ///< Free-streaming perpendicular conduction caps
+  Field3D kappa_n_max_par;  ///< Free-streaming parallel conduction caps
+  Field3D eta_n_max_perp;   ///< Free-streaming perpendicular viscosity caps
+  Field3D eta_n_max_par;    ///< Free-streaming parallel viscosity caps
 
   bool nonorthogonal_operators;   ///< Use nonorthogonal operators for radial transport?
   bool precondition{true};        ///< Enable preconditioner?
@@ -104,11 +108,13 @@ private:
   std::unique_ptr<Laplacian> inv; ///< Laplacian inversion used for preconditioning
 
   Field3D density_source, pressure_source, momentum_source; ///< External input source
-  Field3D Sn, Sp, Snv; ///< Particle, pressure and momentum source
-  Field3D sound_speed; ///< Sound speed for use with Lax flux
+  Field3D Sn, Sp, Snv;         ///< Particle, pressure and momentum source
+  Field3DParallel sound_speed; ///< Sound speed for use with Lax flux
 
   bool output_ddt; ///< Save time derivatives?
   bool diagnose;   ///< Save additional diagnostics?
+
+  std::shared_ptr<FCI::dagp_fv> dagp_op; ///< Perp. diffusion operator for Fci
 
   bout::ConductionMethod conduction_method{bout::ConductionMethod::Original};
 
