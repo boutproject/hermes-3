@@ -10,9 +10,30 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import xhermes
+from matplotlib.patches import Patch
+
+PART_COLORS = {
+    "Ion energy": "tab:orange",
+    "Electron energy": "tab:blue",
+    "Electrical work": "tab:purple",
+    "Core polarisation": "tab:gray",
+    "PF polarisation": "tab:brown",
+    "SOL polarisation": "tab:cyan",
+    "Residual": "black",
+    "Inner divertor target": "tab:red",
+    "Outer divertor target": "tab:olive",
+    "Inner lower target": "tab:red",
+    "Outer lower target": "tab:olive",
+    "Inner upper target": "firebrick",
+    "Outer upper target": "yellowgreen",
+    "Ion enthalpy + parallel kinetic": "darkorange",
+    "Electron advected energy": "royalblue",
+    "Additional ion sheath heat": "gold",
+    "Additional electron sheath heat": "lightskyblue",
+}
 
 
-def plot_results(history, means, energy, output):
+def plot_results(history, means, energy, output, parts):
     names = list(history)
     colors = dict(zip(names, plt.get_cmap("tab10").colors))
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
@@ -31,11 +52,34 @@ def plot_results(history, means, energy, output):
     fig.savefig(output / "power-history.pdf")
     plt.close(fig)
 
-    fig, ax = plt.subplots(figsize=(10, 5), layout="constrained")
+    fig, ax = plt.subplots(figsize=(10, 6), layout="constrained")
     powers = np.array([float(means[n]) / 1e3 for n in names])
-    ax.barh(np.arange(len(names)), powers, color=[colors[n] for n in names])
-    limit = max(1e-6, float(abs(powers).max())) * 1.45
+    segments = parts.sel(channel=names) / 1e3
+    extent = max(
+        float(segments.clip(min=0).sum("component").max()),
+        -float(segments.clip(max=0).sum("component").min()),
+    )
+    limit = max(1e-6, extent) * 1.45
+    used = set()
     for i, (name, value) in enumerate(zip(names, powers)):
+        positive = negative = 0.0
+        for component in segments.component.values:
+            width = float(segments.sel(channel=name, component=component))
+            if width == 0:
+                continue
+            ax.barh(
+                i,
+                width,
+                left=positive if width > 0 else negative,
+                color=PART_COLORS[component],
+                height=0.65,
+            )
+            if width > 0:
+                positive += width
+            else:
+                negative += width
+            used.add(component)
+        ax.vlines(value, i - 0.325, i + 0.325, color="black", linewidth=1)
         ax.text(
             value + np.sign(value or 1) * limit * 0.025,
             i,
@@ -53,6 +97,15 @@ def plot_results(history, means, energy, output):
     )
     ax.invert_yaxis()
     ax.axvline(0, color="black", linewidth=0.6)
+    ax.legend(
+        handles=[
+            Patch(color=PART_COLORS[c], label=c) for c in PART_COLORS if c in used
+        ],
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.12),
+        ncol=3,
+        fontsize=9,
+    )
     fig.savefig(output / "power-average.pdf")
     plt.close(fig)
 
@@ -86,6 +139,12 @@ def main():
     cli.add_argument("--mesh", type=Path, required=True)
     cli.add_argument("--data", type=Path, required=True)
     cli.add_argument("--output", type=Path)
+    cli.add_argument(
+        "--target-breakdown",
+        choices=("species", "location", "process"),
+        default="species",
+        help="Segments in the divertor-target bar",
+    )
     args = cli.parse_args()
     output = args.output or args.data / "balance"
     with xhermes.open(
@@ -98,11 +157,29 @@ def main():
         keep_yboundaries=False,
     ) as ds:
         history, means, energy = xhermes.power_balance(ds)
+        parts = xhermes.power_balance_parts(
+            ds, energy, target_breakdown=args.target_breakdown
+        )
+        if not np.allclose(
+            parts.sum("component"),
+            [float(means[n]) for n in parts.channel.values],
+            rtol=1e-10,
+            atol=1e-6,
+        ):
+            raise ValueError("Power segments do not reproduce the six mean powers")
     output.mkdir(parents=True, exist_ok=True)
-    plot_results(history, means, energy, output)
+    plot_results(history, means, energy, output, parts)
     for name in means:
         print(f"{means[name].attrs['long_name']}: {float(means[name]) / 1e3:+.6g} kW")
+        for component in parts.component.values:
+            value = float(parts.sel(channel=name, component=component))
+            if value != 0:
+                print(f"  {component}: {value / 1e3:+.6g} kW")
     print("Targets: " + ", ".join(history.attrs["targets"]))
+    print(
+        f"ExB conservation residual: signed mean {means.attrs['exb_mean_W']:+.6g} W; "
+        f"maximum |sum| {means.attrs['exb_total_max_W']:.6g} W"
+    )
     for species in ("ion", "electron"):
         print(
             f"Maximum {species} parallel target-export discrepancy: "

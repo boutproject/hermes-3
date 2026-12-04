@@ -924,9 +924,65 @@ figures:
   power, outer (PF + SOL) power, energy accumulation ``-dE/dt``, and imbalance.
   Time is in milliseconds and power in kW; zero is centered on the vertical axis.
 * ``power-average.pdf``: duration-weighted means of the same six channels,
-  labelled in kW. Heating is positive/right and cooling negative/left.
+  labelled in kW, with colored segments described below. Heating is
+  positive/right and cooling negative/left.
 * ``energy-history.pdf``: electron thermal and unfloored ion thermal energy in
   J, with ion parallel and perpendicular kinetic energies on a separate J axis.
+
+The mean-power bars retain the six channel totals and use these default segments:
+
+.. list-table:: Mean-power segments
+   :header-rows: 1
+
+   * - Channel
+     - Segments
+   * - External input
+     - Ion heating; electron heating
+   * - Divertor targets
+     - Ion energy; electron energy; electrical work
+   * - Core boundary
+     - Polarisation power
+   * - Outer boundaries (PF + SOL)
+     - PF polarisation; SOL polarisation; perpendicular electrical work
+   * - Energy accumulation
+     - Stored ion energy; electron energy
+   * - Imbalance
+     - Residual
+
+Electron energy combines thermal and parallel kinetic contributions; electron
+kinetic energy remains included without a separate segment. Ion target energy
+combines advected enthalpy and parallel kinetic energy with additional ion sheath
+heat. Electron target energy includes advected thermal energy, kinetic export
+and additional electron sheath heat. Electrical work is counted separately.
+
+Use ``--target-breakdown location`` to color the divertor bar by each physical
+target: inner/outer for single-null, or inner/outer lower/upper for double-null.
+The mapping follows mesh topology, including reversed inner/outer Y endpoints
+in upper-single-null meshes. The native ``_inner`` target suffix denotes an
+interior Y cut rather than the inner divertor.
+``--target-breakdown process`` instead separates ion advection, electron
+advection including kinetic export, additional ion/electron sheath heat, and
+electrical work. The default is ``--target-breakdown species``.
+
+Positive and negative segments stack separately from zero, so a row can show
+both influx and losses. A short black vertical line marks its signed net power,
+with the signed kW value next to the line. All rows use the same symmetric scale,
+sized to include the complete stacks. Tiny segments retain their numerical
+values even when they cannot be distinguished visually; the script prints
+nonzero component means alongside the channel totals.
+
+``xhermes.power_balance_parts(ds, energy, target_breakdown="species")`` returns
+the signed mean components as a ``channel``-by-``component`` DataArray in W.
+Pass the energy inventory returned by ``xhermes.power_balance``. The helper reads
+only scalar ledgers in its additional pass; storage uses endpoint changes in
+stored ion energy and combined electron energy. Component sums must reproduce
+the existing six mean powers, including their imbalance and any target-export
+discrepancy.
+
+The current scalar diagnostics do not separate ion target enthalpy from its
+kinetic flux, or perpendicular electrical power between PF and SOL. Radial
+``wall_power_*`` diagnostics measure current work with different wall weights
+and are not substitutes for the full polarisation or electrical power ledgers.
 
 All ``diagnose`` flags, including ``diagnose_component_sources``, can remain
 false. The required ordinary fields are ``Eion``, ``Pe``, ``phi``, ``Tion``,
@@ -950,6 +1006,27 @@ the default ``p_div_v = false``. The example's collisions, classical
 low-density enhancement, conduction, viscosity and potential damping are
 supported. Additional source/transport components and nonzero unclassified
 boundary powers are rejected.
+
+For closed-domain ExB transport, a saved ``out_exb`` above the numerical
+tolerance ``1e-6 + 1e-10*max(1, |input|, |target power|)`` in W produces a
+warning. Analysis aborts if the magnitude exceeds 1000 W for either ion or
+electron power, or their sum, at any saved output. The cap applies before
+time averaging and to the simulated toroidal sector, so opposite species
+contributions or transient peaks cannot
+hide an above-threshold individual power. Missing or nonfinite ExB ledgers
+remain errors.
+
+The ExB conservation residual stays in the imbalance through the measured
+domain-energy change. It is not subtracted again as an accounted physical
+boundary loss, and no additional bar is introduced. The script reports the
+signed duration-weighted mean and peak magnitude of the summed ExB power;
+``xhermes.power_balance`` returns these in ``exb_mean_W`` and
+``exb_total_max_W`` attributes, with individual peak magnitudes in
+``exb_ion_max_W`` and ``exb_electron_max_W``. Positive ``out_exb`` is an
+energy-loss contribution to the otherwise unexplained imbalance. A warning
+does not establish that it is a physical boundary flux; for example, a
+nonlinear flux evaluated independently on Fourier-shifted grids at a core
+twist-shift connection can produce an internal conservation defect.
 
 Stored domain energy is the integral of ``Eion + 1.5*Pe`` plus electron
 parallel kinetic energy. Between adjacent outputs, native powers are averaged
