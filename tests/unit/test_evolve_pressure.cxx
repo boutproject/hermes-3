@@ -209,7 +209,7 @@ TEST_F(PressureDiagnosticTest, NumericalViscousHeatingMatchesAppliedEnergy) {
   }
 }
 
-TEST_F(PressureHeatingTest, ParallelAdvectionTransportsNegativeTrialPressure) {
+TEST_F(PressureHeatingTest, ParallelAdvectionDoesNotTransportNegativeTrialPressure) {
   getMesh().ix_separatrix = 0;
   Field3D pressure{-1.0};
   Field3D velocity{1.0};
@@ -242,6 +242,6 @@ TEST_F(PressureHeatingTest, ParallelAdvectionTransportsNegativeTrialPressure) {
     integral += derivative[i] * coord->cell_volume()[i];
     magnitude += std::abs(derivative[i]);
   }
-  EXPECT_GT(magnitude, 1e-8);
+  EXPECT_DOUBLE_EQ(magnitude, 0.0);
   EXPECT_NEAR(integral, 0.0, 1e-12);
 }
