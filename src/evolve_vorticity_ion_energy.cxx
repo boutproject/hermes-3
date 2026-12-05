@@ -27,6 +27,7 @@
 #include "../include/guarded_options.hxx"
 #include "../include/hermes_build_config.hxx"
 #include "../include/hermes_utils.hxx"
+#include "../include/ion_parallel_transport.hxx"
 #include "../include/lagged_max.hxx"
 #include "../include/permissions.hxx"
 #include "../include/radial_wall.hxx"
@@ -754,6 +755,12 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
            readWrite("fields:ion_viscous_x"), readWrite("fields:ion_diamagnetic_x")}) {
 
   auto& options = alloptions[name];
+  for (const auto& [species_name, section] : alloptions.getChildren()) {
+    if (section.isSet("fix_momentum_boundary_flux")) {
+      momentum_boundary_flux.emplace(species_name,
+                                     section["fix_momentum_boundary_flux"].as<bool>());
+    }
+  }
   // Conservative drift is an explicit companion, not an implicit second RHS.
   int drift_count = 0;
   std::vector<std::string> enabled;
@@ -1579,16 +1586,11 @@ void EvolveVorticityIonEnergy::finally(const Options& state) {
     if (!species.isSet("velocity")) {
       return;
     }
-    const Field3D N = get<Field3D>(species["density"]);
-    const Field3D V = get<Field3D>(species["velocity"]);
-    const Field3D P = get<Field3D>(species["pressure"]);
-    const BoutReal AA = get<BoutReal>(species["AA"]);
-    const Field3D energy = (5. / 2) * P + 0.5 * AA * N * SQ(V);
-    const Field3D fastest_wave = state.isSet("fastest_wave")
-                                     ? get<Field3D>(state["fastest_wave"])
-                                     : sqrt(get<Field3D>(species["temperature"]) / AA);
+    const auto boundary = momentum_boundary_flux.find(species.name());
+    const bool fixflux = boundary != momentum_boundary_flux.end() && boundary->second;
     Field3D flow_ylow;
-    DivEparallel += FV::Div_par_mod<hermes::Limiter>(energy, V, fastest_wave, flow_ylow);
+    DivEparallel +=
+        hermes::ion_parallel::energyDivergence(state, species, fixflux, flow_ylow);
     balance.addTargets("ion_energy", "target", flow_ylow);
   });
 
@@ -1743,18 +1745,19 @@ void EvolveVorticityIonEnergy::outputVars(Options& state) {
   // Update the recovery guess here so it remains fixed between outputs.
   acceptWarmStart();
 
-  set_with_attrs(
-      state["evolve_vorticity_ion_energy_version"], 1,
-      {{"description", "Component equation and discretisation version: "
-                       "MC full-vorticity advection plus compact central R; "
-                       "Neumann radial ion pressure and pressure potential; "
-                       "local Phi-weighted wall work and local species transport; "
-                       "viscous drift energy carried by polarisation transport; "
-                       "conservative polarisation owned by polarisation_drift; "
-                       "boundary-conditioned parallel/extra/collisional currents; "
-                       "completed-state parallel electrical work; "
-                       "optional collective-sound-speed potential damping; "
-                       "independent of restart layout"}});
+  set_with_attrs(state["evolve_vorticity_ion_energy_version"], 2,
+                 {{"description",
+                   "Component equation and discretisation version: "
+                   "MC full-vorticity advection plus compact central R; "
+                   "Neumann radial ion pressure and pressure potential; "
+                   "local Phi-weighted wall work and local species transport; "
+                   "viscous drift energy carried by polarisation transport; "
+                   "conservative polarisation owned by polarisation_drift; "
+                   "boundary-conditioned parallel/extra/collisional currents; "
+                   "completed-state parallel electrical work; "
+                   "parallel enthalpy and matched particle/momentum kinetic transport; "
+                   "optional collective-sound-speed potential damping; "
+                   "independent of restart layout"}});
   set_with_attrs(
       state["ion_phi_dissipation_enabled"], phi_dissipation,
       {{"description", "Resolved numerical parallel potential damping option"}});

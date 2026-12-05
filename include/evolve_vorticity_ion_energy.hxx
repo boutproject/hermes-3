@@ -17,6 +17,7 @@
 
 #include <array>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -319,6 +320,8 @@ private:
   Options energy_source_diagnostics;
 
   bool diagnose; ///< Output additional diagnostics?
+  // Same per-species boundary mode as EvolveMomentum (absent means false).
+  std::map<std::string, bool> momentum_boundary_flux;
 
   Field3D external_heating; ///< External heating power
   DomainBalance balance;

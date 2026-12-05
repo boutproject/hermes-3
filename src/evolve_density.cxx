@@ -21,6 +21,7 @@
 #include "../include/guarded_options.hxx"
 #include "../include/hermes_build_config.hxx"
 #include "../include/hermes_utils.hxx"
+#include "../include/ion_parallel_transport.hxx"
 #include "../include/permissions.hxx"
 
 #include <string>
@@ -298,8 +299,14 @@ void EvolveDensity::finally(const Options& state) {
       fastest_wave = sqrt(T / AA);
     }
 
-    const auto parallel = FV::Div_par_mod<hermes::Limiter>(N, V, fastest_wave, flow_ylow,
-                                                           true, dissipative);
+    const bool ion_energy_transport = hermes::ion_parallel::active(state, species);
+    const Field3D transport_density =
+        ion_energy_transport ? hermes::ion_parallel::density(N) : N;
+    if (ion_energy_transport) {
+      fastest_wave = hermes::ion_parallel::waveSpeed(state, species);
+    }
+    const auto parallel = FV::Div_par_mod<hermes::Limiter>(
+        transport_density, V, fastest_wave, flow_ylow, true, dissipative);
     ddt(N) -= parallel;
     parallel_integral = DomainBalance::integral(parallel);
     balance.addTargets(quantity, "target", flow_ylow);

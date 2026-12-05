@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Cold-ion target export, energy closure and Y-decomposition agreement."""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import xhermes
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ion_energy_test import launch, parser
+
+HERE = Path(__file__).resolve().parent
+args = parser(__doc__).parse_args()
+
+
+def run(label, nproc, diagnose=True, fixflux=False):
+    path = launch(
+        args,
+        label,
+        HERE / "data/BOUT.inp",
+        (
+            "NXPE=1",
+            f"d+:fix_momentum_boundary_flux={str(fixflux).lower()}",
+            *(
+                f"{c}:diagnose={str(diagnose).lower()}"
+                for c in (
+                    "e",
+                    "d+",
+                    "evolve_vorticity_ion_energy",
+                    "polarisation_drift",
+                )
+            ),
+        ),
+        nproc=nproc,
+    )
+    with xhermes.open(
+        path, unnormalise=True, keep_xboundaries=False, keep_yboundaries=False
+    ) as data:
+        ds = data.load(scheduler="synchronous")
+    for name in ("Eion", "Tion", "Nd+", "NVd+", "Pe", "NVe", "phi"):
+        assert np.isfinite(ds[name]).all(), (label, name)
+    assert float(ds.Eion.min()) > 0, label
+    # The admissibility check uses the recovered thermal margin, not floored Ti.
+    scale = float(ds.Eion.max())
+    assert float(ds.ion_thermal_margin_min.min()) > -1e-7 * scale, label
+    for side in ("lower_y", "upper_y"):
+        assert float(ds[f"balance_density_d+_particles_d+_target_{side}"].min()) > 0
+        assert float(ds[f"balance_ion_energy_ion_energy_target_{side}"].min()) > 0
+    # Parallel kinetic export must survive when thermal enthalpy is tiny.
+    for side in ("lower_y", "upper_y"):
+        particles = ds[f"balance_density_d+_particles_d+_target_{side}"]
+        energy = ds[f"balance_ion_energy_ion_energy_target_{side}"]
+        assert float((energy / particles).isel(t=0)) > (
+            2.5 * float(ds.Tion.isel(t=0).max()) * 1.602176634e-19
+        ), (label, side)
+    # Include radial polarisation transport as well as the two sheath targets.
+    particle_budget = xhermes.balance(
+        ds, quantity="particles_d+", derivative="difference"
+    ).compute()
+    particle_error = float(particle_budget.content[-1] - particle_budget.content[0])
+    particle_error -= float(
+        np.trapezoid(
+            particle_budget.input - particle_budget.output + particle_budget.bulk, ds.t
+        )
+    )
+    assert abs(particle_error) / float(particle_budget.content[0]) < 1e-7, (
+        label,
+        particle_error,
+    )
+    power = xhermes.balance(ds, derivative="difference").compute()
+    change = float(power.content.isel(t=-1) - power.content.isel(t=0))
+    supplied = float(np.trapezoid(power.input - power.output + power.bulk, power.t))
+    assert abs(change - supplied) / float(power.content.isel(t=0)) < 1e-7, (
+        label,
+        change,
+        supplied,
+    )
+    print(
+        label,
+        "energy error:",
+        change - supplied,
+        "minimum thermal margin:",
+        float(ds.ion_thermal_margin_min.min()),
+    )
+    return ds, power
+
+
+reference, budget = run("serial", 1)
+distributed, other = run("y-split", 2)
+quiet, quiet_budget = run("diagnostics-off", 2, diagnose=False)
+for name in ("Eion", "Tion", "Nd+", "NVd+", "Pe", "NVe", "phi"):
+    # Recovered Ti subtracts two much larger kinetic/total reservoirs; its
+    # relative error need not match CVODE's tolerance on evolved Eion.
+    np.testing.assert_allclose(reference[name], distributed[name], rtol=1e-7, atol=1e-8)
+    np.testing.assert_allclose(distributed[name], quiet[name], rtol=0, atol=1e-12)
+for name in ("content", "input", "output", "bulk"):
+    np.testing.assert_allclose(budget[name], other[name], rtol=1e-7, atol=1e-10)
+    np.testing.assert_allclose(other[name], quiet_budget[name], rtol=0, atol=1e-12)
+run("fixed-momentum-target", 1, fixflux=True)
+print("Cold-ion outflow, particle/energy closure and Y-MPI agreement passed")

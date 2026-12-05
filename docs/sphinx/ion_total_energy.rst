@@ -253,6 +253,69 @@ same amount subtracted from Eion. Current, work and heating share faces.
 physical vorticity, with no explicit total-energy source; recovery changes
 the thermal/kinetic partition. Both viscosity and damping remain outside chi.
 
+.. _subsec-ion-energy-parallel-transport:
+
+Discrete parallel enthalpy and kinetic transport
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The continuum parallel flux above is discretised as separate enthalpy and
+kinetic contributions. Advecting their sum as an independent scalar would
+give a kinetic flux inconsistent with the particle and momentum equations.
+For each ion, all three equations use the completed velocity, wave speed
+and limiter, and the same transport density :math:`n_a=\max(n_s,0)`, including
+guard cells. The soft density floor used to calculate velocity does not
+add transported particles. Enthalpy uses :math:`p_a=\max(p_s,0)`, also
+including guards.
+
+In normalised units, define positive divergences and numerical heating by
+
+.. math::
+
+   \begin{aligned}
+   D_n &= \operatorname{Div\_par\_mod}(n_a,V_s,c_w), \\
+   D_m &= A_s\operatorname{Div\_par\_fvv}(n_a,V_s,c_w), \\
+   Q_s &= A_s\operatorname{Div\_par\_fvv\_heating}(n_a,V_s,c_w), \\
+   D_h &= \frac{5}{2}\operatorname{Div\_par\_mod}(p_a,V_s,c_w).
+   \end{aligned}
+
+Particle and momentum advection contribute :math:`-D_n` and :math:`-D_m`.
+Their implied parallel kinetic rate is
+:math:`-V_sD_m+\tfrac12 A_sV_s^2D_n`, so the conservative kinetic divergence
+and ion energy rate are
+
+.. math::
+
+   D_k=V_sD_m-\frac12 A_sV_s^2D_n-Q_s,
+   \qquad \partial_t E_i\big|_\parallel=-\sum_s(D_h+D_k).
+
+Only advection enters this identity: the full density and momentum rates
+also contain forces and sources accounted for elsewhere. Numerical heating
+is part of this transport, independent of ``diagnose``; it must not also
+be added to an ion ``energy_source``. Pressure work arises when the kinetic
+response to the momentum pressure force is subtracted from total energy,
+so no additional :math:`V_s\nabla_\parallel p_s` belongs in the Eion equation.
+
+Particle and enthalpy fluxes use fixed midpoint physical target fluxes.
+Momentum and its companion heating share the species
+``fix_momentum_boundary_flux`` setting (default ``false``), and require
+``use_div_par_fvv = true``. The existing ion target power combines the
+operator's area-integrated pressure flow times :math:`5/2` with its kinetic
+flow times :math:`A_s`. Its sum equals the volume integral of
+:math:`D_h+D_k`; additional sheath heat remains in the sheath ledger.
+Shifted face flows are summed in their receiving row's toroidal frame,
+without applying another divergence or interpolation to obtain :math:`D_k`.
+
+This treatment supports electrostatic ions with two-dimensional metrics and
+identity or standard ``ShiftedMetric`` coordinates. FCI, magnetic flutter
+and other parallel transforms are rejected. It relies on the matched BOUT++
+particle, momentum and heating operator contract, validated with the
+``positivity-preserving-parallel-advection`` implementation. Conservation
+does not guarantee local thermal positivity: shifted numerical heating can
+be negative, and fixed target fluxes can drain empty pressure cells if a
+positive ghost pressure remains. Bohm outflow is retained when ion
+temperature is zero and electron temperature is positive. An initially
+negative ion energy is not projected to an admissible state by this change.
+
 .. _subsec-ion-energy-potential-solves:
 
 Potential solves

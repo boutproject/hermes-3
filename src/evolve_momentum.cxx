@@ -19,6 +19,7 @@
 #include "../include/guarded_options.hxx"
 #include "../include/hermes_build_config.hxx"
 #include "../include/hermes_utils.hxx"
+#include "../include/ion_parallel_transport.hxx"
 #include "../include/permissions.hxx"
 
 #include <algorithm>
@@ -160,6 +161,16 @@ void EvolveMomentum::finally(const Options& state) {
   // Parallel flow
   V = get<Field3D>(species["velocity"]);
 
+  const bool ion_energy_transport = hermes::ion_parallel::active(state, species);
+  const Field3D transport_density =
+      ion_energy_transport ? hermes::ion_parallel::density(N) : Nlim;
+  if (ion_energy_transport) {
+    if (!use_div_par_fvv) {
+      throw BoutException("Ion energy transport requires {}:use_div_par_fvv=true", name);
+    }
+    fastest_wave = hermes::ion_parallel::waveSpeed(state, species);
+  }
+
   if (state.isSection("fields") and state["fields"].isSet("phi")
       and species.isSet("charge")) {
 
@@ -232,10 +243,11 @@ void EvolveMomentum::finally(const Options& state) {
   //    otherwise energy conservation is affected
   //  - using the same operator as in density and pressure equations doesn't work
   const Field3D parallel_force =
-      use_div_par_fvv ? -AA
-                            * FV::Div_par_fvv<hermes::Limiter>(Nlim, V, fastest_wave,
-                                                               fix_momentum_boundary_flux)
-                      : -Div_par(NV * V);
+      use_div_par_fvv
+          ? -AA
+                * FV::Div_par_fvv<hermes::Limiter>(transport_density, V, fastest_wave,
+                                                   fix_momentum_boundary_flux)
+          : -Div_par(NV * V);
   ddt(NV) += parallel_force;
   if (diagnose) {
     momentum_diagnostics["parallel_advection"] = parallel_force;

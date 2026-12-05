@@ -485,6 +485,18 @@ if(HERMES_TESTS)
         fv-ion-energy PROPERTIES PROCESSORS 4 TIMEOUT 300 LABELS
                                  "integration;energy;ci")
       hermes_add_integrated_test(
+        ion-parallel-energy
+        INTERPRETER
+        ${HERMES_ENERGY_PYTHON}
+        FILES
+        ../ion_energy_test.py
+        ARGUMENTS
+        --exe
+        $<TARGET_FILE:${PROJECT_NAME}>)
+      set_tests_properties(
+        ion-parallel-energy PROPERTIES PROCESSORS 2 TIMEOUT 300 LABELS
+                                       "integration;energy;ci")
+      hermes_add_integrated_test(
         radial-wall-boundary
         INTERPRETER
         ${HERMES_ENERGY_PYTHON}
