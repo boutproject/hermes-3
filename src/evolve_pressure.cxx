@@ -242,8 +242,6 @@ void EvolvePressure::transform_impl(GuardedOptions& state) {
     }
   }
 
-  P_solver = P;
-
   auto species = state["species"][name];
 
   // Calculate temperature
@@ -270,8 +268,8 @@ void EvolvePressure::finally(const Options& state) {
   if (!P.isFci()) {
     P.clearParallelSlices();
   }
-  P_solver.setBoundaryTo(P);
 
+  // Ensure that domain and boundary cells are non-negative
   const Field3DParallel Pfloor = floor(P, 0.0); // Restricted to never go below zero
 
   T = get<Field3D>(species["temperature"]);
@@ -305,7 +303,7 @@ void EvolvePressure::finally(const Options& state) {
     }
 
     const auto parallel = FV::Div_par_mod<hermes::Limiter>(
-        P_solver, V, fastest_wave, flow_ylow_advection, true, dissipative);
+        Pfloor, V, fastest_wave, flow_ylow_advection, true, dissipative);
     balance.set(quantity, "out_parallel", (p_div_v ? 1.5 : 2.5) * parallel);
     if (p_div_v) {
       // Use the P * Div(V) form
