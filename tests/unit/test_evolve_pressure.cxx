@@ -5,6 +5,12 @@
 #include "test_extras.hxx" // FakeMesh
 
 #include "../../include/evolve_pressure.hxx"
+#include "../../include/hermes_utils.hxx" // softFloor
+#include "hermes_build_config.hxx"        // hermes::Limiter, generated in the build tree
+
+#include <bout/fv_ops.hxx>
+
+#include <type_traits>
 
 /// Global mesh
 namespace bout {
@@ -130,5 +136,72 @@ TEST_F(PressureDiagnosticTest, NumericalViscousHeatingMatchesAppliedEnergy) {
     EXPECT_EQ(output["Ee_nvh"].attributes["units"].as<std::string>(), "W m^-3");
     EXPECT_EQ(output["Ee_nvh"].attributes["conversion"].as<BoutReal>(),
               output["ddt(Pe)"].attributes["conversion"].as<BoutReal>());
+  }
+}
+
+// The numerical viscous heating must be computed with the same slope limiter as the
+// momentum flux it balances (Div_par_fvv<hermes::Limiter> in evolve_momentum), not with
+// the BOUT++ default (MC). With the default MC build both are the same; for any other
+// HERMES_SLOPE_LIMITER this test fails if the template argument is dropped.
+TEST_F(PressureDiagnosticTest, NumericalViscousHeatingUsesHermesLimiter) {
+  static_cast<FakeMesh*>(mesh)->ix_separatrix = 0;
+
+  // Non-uniform density, and a velocity with a minimum, so that the left and right
+  // differences differ and the limiters give different cell-edge values
+  Field3D density{0.0};
+  Field3D velocity{0.0};
+  for (const auto& i : velocity.getRegion("RGN_ALL")) {
+    density[i] = 1.0 + 0.1 * i.y();
+    velocity[i] = 0.1 * i.y() * i.y() - 0.6 * i.y() + 0.2 * i.x();
+  }
+  const BoutReal AA = 2.0;
+  const Field3D fastest_wave{3.0};
+
+  const Options state{{"fastest_wave", fastest_wave},
+                      {"species",
+                       {{"i",
+                         {{"AA", AA},
+                          {"density", density},
+                          {"pressure", density},
+                          {"temperature", 1.0},
+                          {"velocity", velocity}}}}}};
+
+  // ddt(Pi) with and without the heating: the difference is exactly Sp_nvh
+  Field3D rhs_off;
+  Field3D rhs_on;
+  for (const bool heating : {false, true}) {
+    FakeSolver solver;
+    Options options{{"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
+                    {"i",
+                     {{"thermal_conduction", false},
+                      {"numerical_viscous_heating", heating}}}};
+    EvolvePressure component("i", options, &solver);
+    component.finally(state);
+    (heating ? rhs_on : rhs_off) = solver.getTimeDerivs()["Pi"].as<Field3D>();
+  }
+  const Field3D nvh = rhs_on - rhs_off;
+
+  // What evolve_pressure should compute: same density floor (default 1e-7),
+  // same limiter as the momentum equation
+  const Field3D Nlim = softFloor(density, 1e-7);
+  Field3D flow_ylow;
+  const Field3D expected =
+      (2. / 3) * AA
+      * FV::Div_par_fvv_heating<hermes::Limiter>(Nlim, velocity, fastest_wave, flow_ylow,
+                                                 false);
+
+  ASSERT_GT(max(abs(expected), false), 1e-8); // the heating is not trivially zero
+  for (const auto& i : nvh.getRegion("RGN_NOBNDRY")) {
+    EXPECT_NEAR(nvh[i], expected[i], 1e-12 * (1.0 + std::abs(rhs_off[i])));
+  }
+
+  if constexpr (!std::is_same_v<hermes::Limiter, FV::MC>) {
+    // Check the profile actually separates this limiter from MC, so the test above
+    // would catch a fallback to the BOUT++ default
+    Field3D flow_mc;
+    const Field3D with_mc = (2. / 3) * AA
+                            * FV::Div_par_fvv_heating<FV::MC>(Nlim, velocity,
+                                                              fastest_wave, flow_mc, false);
+    EXPECT_GT(max(abs(with_mc - expected), false), 1e-8);
   }
 }
