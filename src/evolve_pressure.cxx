@@ -31,13 +31,16 @@ using bout::globals::mesh;
 EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* solver)
     : NamedComponent(name, {readOnly("species:{name}:{inputs}", Regions::Interior),
                             readWrite("species:{name}:{outputs}")}),
-      name(name) {
+      name(name), floor_recovery(alloptions) {
 
   auto& options = alloptions[name];
 
   evolve_log = options["evolve_log"]
                    .doc("Evolve the logarithm of pressure?")
                    .withDefault<bool>(false);
+  if (floor_recovery.enabled && evolve_log) {
+    throw BoutException("Floor recovery requires direct pressure evolution");
+  }
 
   density_floor = options["density_floor"].doc("Minimum density floor").withDefault(1e-7);
 
@@ -193,6 +196,11 @@ EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* so
   substitutePermissions("name", {name});
   substitutePermissions("inputs", {"density"});
   substitutePermissions("outputs", {"pressure", "temperature"});
+  if (floor_recovery.enabled) {
+    setPermissions(readWrite("species:" + name + ":floor_energy_source"));
+    setPermissions(
+        readIfSet("species:" + name + ":floor_density_source", Regions::Interior));
+  }
 }
 
 void EvolvePressure::transform_impl(GuardedOptions& state) {
@@ -248,6 +256,13 @@ void EvolvePressure::transform_impl(GuardedOptions& state) {
   // Not using density boundary condition
   N = getNoBoundary<Field3D>(species["density"]);
 
+  if (floor_recovery.enabled) {
+    P_unfloored = copy(P);
+    floor_energy_source =
+        1.5
+        * floor_recovery.rate(P_unfloored, density_floor * floor_recovery.temperature);
+    set(species["floor_energy_source"], floor_energy_source);
+  }
   Field3DParallel Pfloor = floor(P, 0.0);
   T = Pfloor / softFloor(N, density_floor);
   Pfloor = N * T; // Ensure consistency
@@ -411,6 +426,18 @@ void EvolvePressure::finally(const Options& state) {
   if (species.isSet("energy_source")) {
     Sp += (2. / 3) * get<Field3D>(species["energy_source"]); // For diagnostic output
   }
+  if (floor_recovery.enabled) {
+    Field3D mixing_heat = zeroFrom(P);
+    if (species.isSet("floor_density_source") && species.isSet("velocity")) {
+      // Fixed momentum and added cold particles lose bulk kinetic energy to heat.
+      mixing_heat = 0.5 * get<BoutReal>(species["AA"])
+                    * SQ(get<Field3D>(species["velocity"]))
+                    * get<Field3D>(species["floor_density_source"]);
+    }
+    Sp += (2.0 / 3.0) * (floor_energy_source + mixing_heat);
+    balance.set(quantity, "floor_recovery", floor_energy_source);
+    balance.set(quantity, "floor_recovery_mixing", mixing_heat);
+  }
 #if CHECKLEVEL >= 1
   if (species.isSet("pressure_source")) {
     throw BoutException(
@@ -462,6 +489,10 @@ void EvolvePressure::finally(const Options& state) {
     if (species.isSet("energy_flow_ylow")) {
       flow_ylow += get<Field3D>(species["energy_flow_ylow"]);
     }
+  }
+  if (floor_recovery.enabled) {
+    P_unfloored.setBoundaryTo(P);
+    P = P_unfloored;
   }
 }
 

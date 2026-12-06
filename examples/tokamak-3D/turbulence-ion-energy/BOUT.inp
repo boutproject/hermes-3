@@ -46,6 +46,11 @@ normalise_metric = true   # Apply normalisation to metric tensor?
 
 diagnose_component_sources = false
 
+# Experimental recovery sources; time is in units of 1/Omega_ci.
+floor_recovery = true
+floor_recovery_time = 10
+floor_recovery_temperature = 0.1 # eV, defining the small pressure/Eion floors
+
 [sound_speed]
 electron_dynamics = true
 alfven_wave = true

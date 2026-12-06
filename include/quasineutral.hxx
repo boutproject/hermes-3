@@ -37,6 +37,7 @@ private:
   std::string name; ///< Name of this species
   BoutReal charge;  ///< The charge of this species
   BoutReal AA;      ///< Atomic mass
+  bool floor_recovery;
 
   Field3D density; ///< The density (for writing to output)
 

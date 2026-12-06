@@ -1,0 +1,94 @@
+# Pure recovery with no transport: known exponential return towards the floors.
+periodicX = true
+NXPE = 1
+MYG = 2
+
+[mesh]
+nx = 12
+ny = 8
+nz = 9
+Lrad = 0.05
+Lpol = 0.05
+Bpxy = 0.35
+Rxy = 1.5
+dx = Lrad * Rxy * Bpxy / (nx - 4)
+dz = Lpol / Rxy / nz
+hthe = 1
+sinty = 0
+Bxy = Bpxy
+Btxy = 0
+bxcvx = 0
+bxcvy = 0
+bxcvz = 0
+
+[mesh:paralleltransform]
+type = identity
+
+[solver]
+type = cvode
+nout = 4
+output_step = 5
+atol = 1e-12
+rtol = 1e-9
+
+[hermes]
+components = e, d+, evolve_vorticity_ion_energy, polarisation_drift
+recalculate_metric = true
+Nnorm = 1e18
+Bnorm = mesh:Bxy
+Tnorm = 1
+floor_recovery = true
+
+[e]
+type = quasineutral, evolve_pressure, zero_current
+AA = 1/1836
+charge = -1
+density_floor = 0.01
+thermal_conduction = false
+poloidal_flows = false
+diagnose = true
+
+[Pe]
+function = -0.0005
+source = 0
+bndry_all = neumann
+
+[d+]
+type = evolve_density, evolve_momentum
+AA = 2
+charge = 1
+density_floor = 0.01
+poloidal_flows = false
+diagnose = true
+
+[Nd+]
+function = 0.005
+source = 0
+bndry_all = neumann
+
+[NVd+]
+function = 0
+
+[Vd+]
+bndry_all = neumann
+
+[evolve_vorticity_ion_energy]
+average_atomic_mass = 2
+density_floor = 0.01
+phi_solver = fv
+phi_rtol = 1e-10
+phi_atol = 1e-12
+vort_atol = 1e-12
+diagnose = true
+
+[Eion]
+function = -0.001
+
+[Vort]
+function = 0
+
+[polarisation_drift]
+implementation = conservative
+chi_solver = fv
+polarisation_density_threshold = 0
+diagnose = true

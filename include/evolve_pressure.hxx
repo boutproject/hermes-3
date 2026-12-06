@@ -5,6 +5,7 @@
 #include "../include/hermes_utils.hxx"
 #include "component.hxx"
 #include "domain_balance.hxx"
+#include "floor_recovery.hxx"
 #include <bout/field3d.hxx>
 
 /// Evolves species pressure in time
@@ -66,6 +67,8 @@ private:
 
   Field3DParallel P;    ///< Pressure (normalised)
   Field3DParallel T, N; ///< Temperature, density
+  FloorRecovery floor_recovery;
+  Field3D P_unfloored, floor_energy_source;
 
   bool bndry_flux;
   bool neumann_boundary_average_z; ///< Apply neumann boundary with Z average?

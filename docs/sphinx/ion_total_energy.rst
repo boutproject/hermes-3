@@ -253,6 +253,70 @@ same amount subtracted from Eion. Current, work and heating share faces.
 physical vorticity, with no explicit total-energy source; recovery changes
 the thermal/kinetic partition. Both viscosity and damping remain outside chi.
 
+.. _subsec-ion-energy-floor-recovery:
+
+Experimental floor recovery sources
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The optional recovery experiment adds local sources to variables whose
+solver values have fallen below small floors. Enable it with
+
+.. code-block:: ini
+
+   [hermes]
+   floor_recovery = true          # Default false: opt in to artificial sources.
+   floor_recovery_time = 10       # Relaxation time in units of 1/Omega_ci.
+   floor_recovery_temperature = 0.1 # eV; defines pressure and Eion thresholds.
+
+Each evolved species uses its configured ``density_floor`` for particles
+and that density times the recovery temperature for pressure. The total-ion
+energy threshold is :math:`E_{\min}=\tfrac32 n_{\min}T_{\rm recovery}`, using
+``evolve_vorticity_ion_energy:density_floor``. In normalised units the
+sources are
+
+.. math::
+
+   S_n=\frac{\max(n_{\min}-n_{\rm solver},0)}{\tau},\qquad
+   Q_p=\frac{3}{2}\frac{\max(p_{\min}-p_{\rm solver},0)}{\tau},\qquad
+   Q_E=\frac{\max(E_{\min}-E_{\rm solver},0)}{\tau}.
+
+Sources act only in physical cells and use the solver values before
+flooring. Density and pressure retain their existing nonnegative physics
+states; ion-energy recovery and transport use at least :math:`E_{\min}` while
+this experiment is enabled. The saved evolving density, pressure and Eion
+fields retain the unfloored solver values, including any remaining deficits.
+Reconstructed temperatures use the physics state. Direct density/pressure
+evolution is required; logarithmic evolution is not supported by this
+experiment.
+
+Recovery particles enter with zero momentum and zero total energy. In a
+pressure equation, velocity dilution contributes mixing heat
+:math:`\tfrac12 A_s V_s^2 S_n`. In total ion energy the particle contribution
+is zero: the kinetic loss becomes recovered heat. Quasineutral electrons
+inherit the charge-weighted particle source and receive their corresponding
+mixing heat. This conversion is not additional external heating.
+
+Two globally reduced scalars are saved even with ``diagnose = false``:
+
+* ``balance_ion_energy_particles_floor_recovery_source`` [s\ :sup:`-1`]
+  sums the recovery particle additions, including inferred quasineutral
+  particles.
+* ``balance_ion_energy_energy_floor_recovery_source`` [W] sums direct Eion
+  and pressure recovery heating. Mixing heat is excluded because it cancels
+  the associated kinetic-energy loss.
+
+Per-species ``floor_recovery`` balance terms report the individual additions;
+pressure ``floor_recovery_mixing`` terms report heat converted from kinetic
+energy. Recovery heat is included in the normal source ledgers and remains
+separate from prescribed input heating. All powers cover the simulated domain.
+The unfloored ion thermal-margin diagnostics continue to expose deficits.
+
+A finite relaxation source does not prove positivity or eliminate continuing
+losses. The Eion threshold is a fixed total-energy floor: it does not trigger
+solely because :math:`E_i-K_\parallel-K_\perp` is negative when Eion exceeds
+that threshold. Existing low-density momentum projections retain their
+separate role.
+
 .. _subsec-ion-energy-potential-solves:
 
 Potential solves

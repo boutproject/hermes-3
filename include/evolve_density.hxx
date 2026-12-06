@@ -4,6 +4,7 @@
 
 #include "component.hxx"
 #include "domain_balance.hxx"
+#include "floor_recovery.hxx"
 
 /// Evolve species density in time
 ///
@@ -61,6 +62,8 @@ private:
   BoutReal AA;     ///< Atomic mass e.g. proton = 1
 
   Field3D N; ///< Species density (normalised, evolving)
+  FloorRecovery floor_recovery;
+  Field3D N_unfloored, floor_density_source;
 
   bool bndry_flux;                 ///< Allow flows through boundaries?
   bool poloidal_flows;             ///< Include ExB flow in Y direction?

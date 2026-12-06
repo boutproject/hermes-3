@@ -123,6 +123,49 @@ using IonEnergySingletonYTest = IonEnergyFixture<1, 0>;
 
 using IonEnergyDCWallTest = IonEnergyFixture<5, 1, 1>;
 
+TEST_F(EvolveVorticityIonEnergyTest,
+       FloorRecoveryReportsNetInjectionAndRetainsRawEnergy) {
+  FakeSolver solver;
+  auto options = makeOptions();
+  options["hermes"]["floor_recovery"] = true;
+  IonEnergyTestSystem component("test", options, &solver);
+  declareSpecies(component);
+  auto state = makeState();
+  state["species"]["d+"]["velocity"] = Field3D{0.4};
+  state["species"]["d+"]["density_source"] = Field3D{0.1};
+  state["species"]["d+"]["floor_density_source"] = Field3D{0.1};
+  state["species"]["e"]["floor_density_source"] = Field3D{0.2};
+  state["species"]["e"]["floor_energy_source"] = Field3D{0.3};
+  solver.setState({{"Vort", Field3D{0.0}}, {"Eion", Field3D{10.0}}});
+  component.transform(state);
+  component.finally(state);
+  auto output = diagnostics(component);
+  EXPECT_TRUE(IsFieldEqual(output["Eion_src"].as<Field3D>(), 0.0, "RGN_NOBNDRY", 1e-12));
+  EXPECT_NEAR(output["balance_ion_energy_particles_floor_recovery_source"].as<BoutReal>(),
+              integral(Field3D{0.3}), 1e-12);
+  EXPECT_NEAR(output["balance_ion_energy_energy_floor_recovery_source"].as<BoutReal>(),
+              integral(Field3D{0.3}), 1e-12);
+
+  state = makeState();
+  state["species"]["d+"]["density_source"] = Field3D{0.1};
+  state["species"]["d+"]["floor_density_source"] = Field3D{0.1};
+  state["species"]["e"]["floor_density_source"] = Field3D{0.2};
+  state["species"]["e"]["floor_energy_source"] = Field3D{0.3};
+  solver.setState({{"Vort", Field3D{0.0}}, {"Eion", Field3D{-1.0}}});
+  component.transform(state);
+  component.finally(state);
+  output = diagnostics(component);
+  const BoutReal minimum = 1.5 * 1e-7 * 0.1;
+  const BoutReal source = (minimum + 1.0) / 10.0;
+  EXPECT_TRUE(IsFieldEqual(solver.getTimeDerivs()["Eion"].as<Field3D>(), source,
+                           "RGN_NOBNDRY", 1e-12));
+  EXPECT_TRUE(IsFieldEqual(solver.getState()["Eion"].as<Field3D>(), -1.0, "RGN_NOBNDRY"));
+  EXPECT_GT(min(output["Tion"].as<Field3D>(), false), 0.0);
+  EXPECT_LT(output["ion_thermal_margin_min"].as<BoutReal>(), 0.0);
+  EXPECT_NEAR(output["balance_ion_energy_energy_floor_recovery_source"].as<BoutReal>(),
+              integral(Field3D{source + 0.3}), 1e-12);
+}
+
 TEST_F(EvolveVorticityIonEnergyTest, AdaptiveWallRecoveryPreservesTheFixedPoint) {
   mesh->getCoordinates()->setNon_uniform(false);
   std::vector<Options> outputs;

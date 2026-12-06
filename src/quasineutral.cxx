@@ -20,6 +20,12 @@ Quasineutral::Quasineutral(std::string name, Options& alloptions, Solver* UNUSED
   AA = options["AA"].doc("Particle atomic mass. Proton = 1");
 
   ASSERT0(charge != 0.0);
+  floor_recovery = alloptions["hermes"]["floor_recovery"].withDefault(false);
+  if (floor_recovery) {
+    setPermissions(
+        readIfSet("species:{all_species}:floor_density_source", Regions::Interior));
+    setPermissions(readWrite("species:{name}:floor_density_source"));
+  }
   substitutePermissions("name", {name});
   substitutePermissions("outputs", {"AA", "charge", "density"});
 }
@@ -65,6 +71,18 @@ void Quasineutral::transform_impl(GuardedOptions& state) {
   set(species["charge"], charge);
 
   set(species["AA"], AA);
+  if (floor_recovery) {
+    Field3D source = zeroFrom(density);
+    for (const auto& [other_name, other] : children) {
+      if (other_name != name && other.isSet("charge")
+          && other.isSet("floor_density_source")) {
+        source -= get<BoutReal>(other["charge"]) / charge
+                  * getNoBoundary<Field3D>(other["floor_density_source"]);
+      }
+    }
+    // The inferred particles also enter at zero momentum and zero total energy.
+    set(species["floor_density_source"], source);
+  }
 }
 
 void Quasineutral::finally(const Options& state) {

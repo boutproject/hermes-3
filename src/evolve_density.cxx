@@ -29,7 +29,8 @@
 using bout::globals::mesh;
 
 EvolveDensity::EvolveDensity(std::string name, Options& alloptions, Solver* solver)
-    : NamedComponent(name, {readWrite("species:{name}:{outputs}")}), name(name) {
+    : NamedComponent(name, {readWrite("species:{name}:{outputs}")}), name(name),
+      floor_recovery(alloptions) {
 
   auto& options = alloptions[name];
 
@@ -67,6 +68,9 @@ EvolveDensity::EvolveDensity(std::string name, Options& alloptions, Solver* solv
   evolve_log = options["evolve_log"]
                    .doc("Evolve the logarithm of density?")
                    .withDefault<bool>(false);
+  if (floor_recovery.enabled && evolve_log) {
+    throw BoutException("Floor recovery requires direct density evolution");
+  }
 
   dissipative = options["dissipative"]
                     .doc("Lax flux in the parallel advection in Fci?")
@@ -161,6 +165,9 @@ EvolveDensity::EvolveDensity(std::string name, Options& alloptions, Solver* solv
           .withDefault<bool>(false);
 
   std::vector<std::string> outputs = {"AA", "density", "density_source"};
+  if (floor_recovery.enabled) {
+    outputs.push_back("floor_density_source");
+  }
   if (charge != 0.) {
     outputs.push_back("charge");
   }
@@ -225,6 +232,11 @@ void EvolveDensity::transform_impl(GuardedOptions& state) {
     ASSERT2(N.hasParallelSlices());
   }
   auto species = state["species"][name];
+  if (floor_recovery.enabled) {
+    N_unfloored = copy(N);
+    floor_density_source = floor_recovery.rate(N_unfloored, density_floor);
+    set(species["floor_density_source"], floor_density_source);
+  }
   Field3DParallel floored_N = floor(N, 0.0);
   set(species["density"], floored_N); // Density in state always >= 0
   set(species["AA"], AA);             // Atomic mass
@@ -259,6 +271,10 @@ void EvolveDensity::transform_impl(GuardedOptions& state) {
   }
   final_source.allocate(); // Ensure unique memory storage.
   add(species["density_source"], final_source);
+  if (floor_recovery.enabled) {
+    // These particles carry no momentum or total energy.
+    add(species["density_source"], floor_density_source);
+  }
 }
 
 void EvolveDensity::finally(const Options& state) {
@@ -344,6 +360,9 @@ void EvolveDensity::finally(const Options& state) {
                   - balance.local.at({quantity, "out_exb"}));
   balance.set(quantity, "input", final_source);
   balance.set(quantity, "sources", Sn - final_source);
+  if (floor_recovery.enabled) {
+    balance.set(quantity, "floor_recovery", floor_density_source);
+  }
   ddt(N) += Sn;
 
   // Scale time derivatives
@@ -397,6 +416,10 @@ void EvolveDensity::finally(const Options& state) {
         flow_ylow = GET_VALUE(Field3D, species["particle_flow_ylow"]);
       }
     }
+  }
+  if (floor_recovery.enabled) {
+    N_unfloored.setBoundaryTo(N);
+    N = N_unfloored;
   }
 }
 

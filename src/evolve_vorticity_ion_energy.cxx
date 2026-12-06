@@ -751,9 +751,16 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
            readWrite("fields:ion_mass_density"), readWrite("fields:ion_reynolds_x"),
            readWrite("fields:ion_reynolds_z"), readWrite("fields:DivJReynolds"),
            readWrite("fields:DivJdia"), readWrite("fields:ion_wall_rate"),
-           readWrite("fields:ion_viscous_x"), readWrite("fields:ion_diamagnetic_x")}) {
+           readWrite("fields:ion_viscous_x"), readWrite("fields:ion_diamagnetic_x")}),
+      floor_recovery(alloptions) {
 
   auto& options = alloptions[name];
+  if (floor_recovery.enabled) {
+    setPermissions(
+        readIfSet("species:{all_species}:floor_density_source", Regions::Interior));
+    setPermissions(
+        readIfSet("species:{all_species}:floor_energy_source", Regions::Interior));
+  }
   // Conservative drift is an explicit companion, not an implicit second RHS.
   int drift_count = 0;
   std::vector<std::string> enabled;
@@ -1100,6 +1107,12 @@ void EvolveVorticityIonEnergy::acceptWarmStart() {
 
 void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
   mesh->communicate(Vort, Eion);
+  if (floor_recovery.enabled) {
+    Eion_unfloored = copy(Eion);
+    const BoutReal minimum = 1.5 * density_floor * floor_recovery.temperature;
+    floor_energy_source = floor_recovery.rate(Eion_unfloored, minimum);
+    Eion = floor(Eion, minimum);
+  }
   vorticity = copy(Vort);
 
   if (phi_reset_initial_guess) {
@@ -1593,6 +1606,25 @@ void EvolveVorticityIonEnergy::finally(const Options& state) {
   });
 
   Eion_src = sumIonEnergySources(state["species"]);
+  if (floor_recovery.enabled) {
+    Eion_src += floor_energy_source;
+    balance.set("ion_energy", "floor_recovery", floor_energy_source);
+    balance.add("particles_floor_recovery", "source", 0.0);
+    balance.add("energy_floor_recovery", "source",
+                DomainBalance::integral(floor_energy_source));
+    for (const auto& [species_name, species] : state["species"].getChildren()) {
+      if (species.isSet("floor_density_source")) {
+        balance.add(
+            "particles_floor_recovery", "source",
+            DomainBalance::integral(get<Field3D>(species["floor_density_source"])));
+      }
+      if (species.isSet("floor_energy_source")) {
+        balance.add(
+            "energy_floor_recovery", "source",
+            DomainBalance::integral(get<Field3D>(species["floor_energy_source"])));
+      }
+    }
+  }
   if (diagnose) {
     energy_source_diagnostics = Options{};
     if (state.isSection("component_sources")) {
@@ -1628,6 +1660,20 @@ void EvolveVorticityIonEnergy::finally(const Options& state) {
         }
       });
       energy_source_diagnostics["polarisation_conversion_correction"] = correction;
+      if (floor_recovery.enabled) {
+        Field3D mixing = zeroFrom(Eion);
+        forAllIons(state["species"], [&](const Options& species) {
+          if (species.isSet("floor_density_source") && species.isSet("velocity")) {
+            mixing += 0.5 * getNonFinal<BoutReal>(species["AA"])
+                      * SQ(getNonFinal<Field3D>(species["velocity"]))
+                      * getNonFinal<Field3D>(species["floor_density_source"]);
+          }
+        });
+        energy_source_diagnostics["floor_recovery_mixing"] = mixing;
+      }
+    }
+    if (floor_recovery.enabled) {
+      energy_source_diagnostics["floor_recovery"] = floor_energy_source;
     }
   }
 
@@ -1649,6 +1695,10 @@ void EvolveVorticityIonEnergy::finally(const Options& state) {
                 electron_diamagnetic_power);
   }
   balance.set("ion_energy", "rhs", ddt(Eion));
+  if (floor_recovery.enabled) {
+    Eion_unfloored.setBoundaryTo(Eion);
+    Eion = Eion_unfloored;
+  }
 }
 
 void EvolveVorticityIonEnergy::calculateViscosity() {
@@ -2593,6 +2643,11 @@ Field3D EvolveVorticityIonEnergy::sumIonEnergySources(const Options& allspecies)
       if (species.isSet("density_source")) {
         const BoutReal AA = get<BoutReal>(species["AA"]);
         src -= 0.5 * AA * SQ(V) * get<Field3D>(species["density_source"]);
+        if (floor_recovery.enabled && species.isSet("floor_density_source")) {
+          // Cold recovery particles carry zero total energy. Dilution reduces
+          // kinetic energy, which is retained as heat by total-energy recovery.
+          src += 0.5 * AA * SQ(V) * get<Field3D>(species["floor_density_source"]);
+        }
       }
       // Polarisation advection is already present in the total-energy flux.
       // Remove its local kinetic-energy conversion using the completed V.
@@ -2647,7 +2702,8 @@ Field3D EvolveVorticityIonEnergy::correctPotential(const Field3D& rhs,
 }
 
 void EvolveVorticityIonEnergy::recordThermalMargin() {
-  thermal_margin = Eion - ion_KE_parallel - ion_KE_perp;
+  thermal_margin =
+      (floor_recovery.enabled ? Eion_unfloored : Eion) - ion_KE_parallel - ion_KE_perp;
   int rank;
   MPI_Comm_rank(BoutComm::get(), &rank);
   struct {

@@ -12,6 +12,7 @@
 #include "component.hxx"
 #include "diamagnetic_boundary.hxx"
 #include "domain_balance.hxx"
+#include "floor_recovery.hxx"
 #include "fv_laplace_xz.hxx"
 #include "guarded_options.hxx"
 
@@ -217,6 +218,8 @@ private:
   Field3D Vort;                      ///< Solver vorticity; radial boundaries store phi
   Field3D vorticity{0.0};            ///< Physical vorticity, including ordinary guards
   Field3D Eion;                      ///< Evolving ion energy
+  FloorRecovery floor_recovery;
+  Field3D Eion_unfloored, floor_energy_source;
 
   Field3D ion_KE_parallel; ///< Parallel ion kinetic energy K_||i
   Field3D ion_KE_perp;     ///< Perpendicular ion kinetic energy K⊥
