@@ -38,8 +38,9 @@ struct BraginskiiConduction : public NamedComponent<BraginskiiConduction> {
   ///                                  well for electrons in testing.
   ///   - timescale_limit_closed_only  Apply kappa_timescale_limit only on closed
   ///                                  field lines? Default true in FV, false with FCI.
-  ///   - conduction_collisions_mode   Can be multispecies: all collisions, or braginskii:
-  ///                                  self collisions and ie
+  ///   - conduction_collisions_mode   Can be multispecies: all collisions (electrons:
+  ///                                  all except e-e), or braginskii: self collisions
+  ///                                  for ions, electron-ion collisions for electrons
   ///
   /// - <species name>
   ///   - type                  Checks whether energy or pressure are evolved
