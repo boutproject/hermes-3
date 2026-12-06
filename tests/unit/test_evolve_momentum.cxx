@@ -19,6 +19,57 @@ using namespace bout::globals;
 // Reuse the "standard" fixture for FakeMesh
 using EvolveMomentumTest = FakeMeshFixture;
 
+using PoloidalMomentumTest = FakeMeshFixture_tmpl<10, 7, 8, false, 2>;
+
+TEST_F(PoloidalMomentumTest, UniformExBFlowAdvectsBothMomentumSigns) {
+  static_cast<FakeMesh*>(mesh)->ix_separatrix = 0;
+  mesh->getCoordinates()->setNon_uniform(false);
+  mesh->getCoordinates()->setContravariantMetricTensor(
+      ContravariantMetricTensor{1.0, 1.0, 1.0, 0.0, 0.0, 0.2});
+  for (BoutReal velocity : {-0.4, 0.4}) {
+    for (BoutReal slope : {-0.3, 0.3}) {
+      SCOPED_TRACE(velocity);
+      SCOPED_TRACE(slope);
+      FakeSolver solver;
+      Options options{
+          {"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
+          {"i",
+           {{"AA", 2.0},
+            {"charge", 1.0},
+            {"poloidal_flows", true},
+            {"bndry_flux", false}}}};
+      EvolveMomentum component("i", options, &solver);
+      const Field3D density =
+          makeField<Field3D>([](const Ind3D& i) { return 1.0 + 0.1 * i.y(); });
+      const Field3D momentum = 2.0 * velocity * density;
+      solver.setState({{"NVi", momentum}});
+      Options state{{"fastest_wave", 1.0},
+                    {"fields", {{"phi", Field3D{0.0}}}},
+                    {"species",
+                     {{"i",
+                       {{"AA", 2.0},
+                        {"charge", 1.0},
+                        {"density", density},
+                        {"momentum", momentum},
+                        {"velocity", Field3D{velocity}}}}}}};
+      // Subtract parallel transport to isolate the perpendicular advection rate.
+      component.finally(state);
+      const Field3D parallel = copy(solver.getTimeDerivs()["NVi"].as<Field3D>());
+      state["fields"]["phi"].force(
+          makeField<Field3D>([slope](const Ind3D& i) { return slope * i.x(); }));
+      component.finally(state);
+      const Field3D advection = solver.getTimeDerivs()["NVi"].as<Field3D>() - parallel;
+      // v_ExB,y = -g23 * dphi/dx, so d(M)/dt = -v_ExB,y * d(M)/dy.
+      const BoutReal expected = 0.2 * slope * 2.0 * velocity * 0.1;
+      for (int x = mesh->xstart + 1; x < mesh->xend; ++x) {
+        for (int z = mesh->zstart; z <= mesh->zend; ++z) {
+          EXPECT_NEAR(advection(x, mesh->ystart + 1, z), expected, 1e-12);
+        }
+      }
+    }
+  }
+}
+
 TEST_F(EvolveMomentumTest, CreateComponent) {
   FakeSolver solver;
 
