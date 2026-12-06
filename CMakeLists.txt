@@ -434,6 +434,13 @@ if(HERMES_TESTS)
   hermes_add_integrated_test(1D-conduction-fci REQUIRES BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(1D-golden-answer-fci REQUIRES BOUT_USE_METRIC_3D)
 
+  add_test(
+    NAME domain-balance
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/integrated/domain-balance/runtest
+            --exe $<TARGET_FILE:${PROJECT_NAME}>)
+  set_tests_properties(domain-balance PROPERTIES PROCESSORS 2 TIMEOUT 180
+                                                 LABELS integration)
+
   option(HERMES_UNIT_TESTS "Build the unit tests" ON)
   option(HERMES_DIVOPS_MMS_TESTS "Build the differential operator MMS tests" ON)
 

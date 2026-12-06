@@ -122,6 +122,8 @@ TEST_F(PressureDiagnosticTest, NumericalViscousHeatingMatchesAppliedEnergy) {
       continue;
     }
     ASSERT_TRUE(output.isSet("Ee_nvh"));
+    EXPECT_NEAR(output["balance_pressure_e_thermal_e_numerical_heat"].as<BoutReal>(),
+                DomainBalance::integral(Field3D{1.5 * (rhs - unheated_rhs)}), 1e-12);
     const Field3D energy_source = output["Ee_nvh"].as<Field3D>();
     EXPECT_GT(max(abs(rhs - unheated_rhs), false), 1e-8);
     for (const auto& i : rhs.getRegion("RGN_NOBNDRY")) {

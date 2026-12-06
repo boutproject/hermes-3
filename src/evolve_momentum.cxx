@@ -127,6 +127,14 @@ void EvolveMomentum::transform_impl(GuardedOptions& state) {
 }
 
 void EvolveMomentum::finally(const Options& state) {
+  balance.clear();
+  if (diagnose) {
+    momentum_diagnostics = Options{};
+    for (const auto* channel :
+         {"exb", "electric", "parallel_advection", "pressure", "sources"}) {
+      momentum_diagnostics[channel] = zeroFrom(NV);
+    }
+  }
 
   const auto& species = state["species"][name];
   const BoutReal AA = get<BoutReal>(species["AA"]);
@@ -164,10 +172,24 @@ void EvolveMomentum::finally(const Options& state) {
 
       ddt(NV) = -Div_n_bxGrad_f_B_XPPM(NV, phi, bndry_flux, poloidal_flows,
                                        true); // ExB drift
+      if (diagnose) {
+        momentum_diagnostics["exb"] = ddt(NV);
+      }
+      if (name == "e" && diagnose) {
+        balance.set("kinetic_e", "exb_work", V * ddt(NV));
+      }
 
       // Parallel electric field
       // Force density = - Z N ∇ϕ
-      ddt(NV) -= Z * N * Grad_par(phi);
+      // Materialise the force: expression views cannot outlive Grad_par's result.
+      const Field3D electric_force = -Z * N * Grad_par(phi);
+      ddt(NV) += electric_force;
+      if (diagnose) {
+        momentum_diagnostics["electric"] = electric_force;
+      }
+      if (name == "e" && diagnose) {
+        balance.set("kinetic_e", "electric_work", V * electric_force);
+      }
 
       if (state["fields"].isSet("Apar")) {
         // Include a correction term for electromagnetic simulations
@@ -208,12 +230,17 @@ void EvolveMomentum::finally(const Options& state) {
   //  - Density floor should be consistent with calculation of V
   //    otherwise energy conservation is affected
   //  - using the same operator as in density and pressure equations doesn't work
-  if (use_div_par_fvv) {
-    ddt(NV) -= AA
-               * FV::Div_par_fvv<hermes::Limiter>(Nlim, V, fastest_wave,
-                                                  fix_momentum_boundary_flux);
-  } else {
-    ddt(NV) -= Div_par(NV * V);
+  const Field3D parallel_force =
+      use_div_par_fvv ? -AA
+                            * FV::Div_par_fvv<hermes::Limiter>(Nlim, V, fastest_wave,
+                                                               fix_momentum_boundary_flux)
+                      : -Div_par(NV * V);
+  ddt(NV) += parallel_force;
+  if (diagnose) {
+    momentum_diagnostics["parallel_advection"] = parallel_force;
+  }
+  if (name == "e" && diagnose) {
+    balance.set("kinetic_e", "parallel_work", V * parallel_force);
   }
 
   // Parallel pressure gradient
@@ -222,7 +249,14 @@ void EvolveMomentum::finally(const Options& state) {
     if (NV.isFci()) {
       ASSERT2(P.hasParallelSlices());
     }
-    ddt(NV) -= Grad_par(P.asField3DParallel());
+    const Field3D pressure_force = -Grad_par(P.asField3DParallel());
+    ddt(NV) += pressure_force;
+    if (diagnose) {
+      momentum_diagnostics["pressure"] = pressure_force;
+    }
+    if (name == "e" && diagnose) {
+      balance.set("kinetic_e", "pressure_work", V * pressure_force);
+    }
   }
 
   if (state.isSection("fields") and state["fields"].isSet("Apar_flutter")) {
@@ -263,6 +297,12 @@ void EvolveMomentum::finally(const Options& state) {
   if (species.isSet("momentum_source")) {
     momentum_source = get<Field3D>(species["momentum_source"]);
     ddt(NV) += momentum_source;
+    if (diagnose) {
+      momentum_diagnostics["sources"] = momentum_source;
+    }
+    if (name == "e" && diagnose) {
+      balance.set("kinetic_e", "sources_work", V * momentum_source);
+    }
   }
 
   // If N < density_floor then NV and NV_solver may differ
@@ -285,6 +325,11 @@ void EvolveMomentum::finally(const Options& state) {
 #endif
 
   if (diagnose) {
+    Field3D accounted = zeroFrom(NV);
+    for (const auto& [channel, force] : momentum_diagnostics.getChildren()) {
+      accounted += getNonFinal<Field3D>(force);
+    }
+    momentum_diagnostics["other"] = ddt(NV) - accounted;
     // Save flows if they are set
 
     if (species.isSet("momentum_flow_xlow")) {
@@ -293,6 +338,10 @@ void EvolveMomentum::finally(const Options& state) {
     if (species.isSet("momentum_flux_ylow")) {
       flow_ylow = get<Field3D>(species["momentum_flow_ylow"]);
     }
+  }
+  if (name == "e") {
+    balance.set("kinetic_e", "content", 0.5 * AA * N * SQ(V));
+    balance.set("kinetic_e", "momentum_work", V * ddt(NV));
   }
   // Restore NV to the value returned by the solver
   // so that restart files contain the correct values
@@ -408,6 +457,7 @@ Field3D EvolveMomentum::sheathClosure(const Options& species, const Field3D& V) 
 }
 
 void EvolveMomentum::outputVars(Options& state) {
+  balance.output(state, "momentum_" + name, diagnose);
   // Normalisations
   auto Nnorm = get<BoutReal>(state["Nnorm"]);
   auto Omega_ci = get<BoutReal>(state["Omega_ci"]);
@@ -423,6 +473,27 @@ void EvolveMomentum::outputVars(Options& state) {
        {"source", "evolve_momentum"}});
 
   if (diagnose) {
+    for (const auto& [channel, source] : momentum_diagnostics.getChildren()) {
+      const Field3D force = getNonFinal<Field3D>(source);
+      set_with_attrs(
+          state["momentum_" + channel + "_" + name], force,
+          {{"time_dimension", "t"},
+           {"units", "kg m^-2 s^-2"},
+           {"conversion", SI::Mp * Nnorm * Cs0 * Omega_ci},
+           {"species", name},
+           {"source", "evolve_momentum"},
+           {"description", "Signed contribution to the evolved momentum rate"}});
+      set_with_attrs(
+          state["momentum_work_" + channel + "_" + name], V * force,
+          {{"time_dimension", "t"},
+           {"units", "W m^-3"},
+           {"conversion", SI::qe * Nnorm * get<BoutReal>(state["Tnorm"]) * Omega_ci},
+           {"species", name},
+           {"source", "evolve_momentum"},
+           {"description", "Completed parallel velocity times momentum "
+                           "contribution; density kinetic work and "
+                           "conservative energy transport are separate"}});
+    }
     set_with_attrs(state[std::string("V") + name], V,
                    {{"time_dimension", "t"},
                     {"units", "m / s"},
