@@ -1109,9 +1109,6 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
   mesh->communicate(Vort, Eion);
   if (floor_recovery.enabled) {
     Eion_unfloored = copy(Eion);
-    const BoutReal minimum = 1.5 * density_floor * floor_recovery.temperature;
-    floor_energy_source = floor_recovery.rate(Eion_unfloored, minimum);
-    Eion = floor(Eion, minimum);
   }
   vorticity = copy(Vort);
 
@@ -1169,12 +1166,15 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
   // Use the same density floor as the temperature recovery.
   const Field3D pressure_weight =
       mass_charge_density / (average_atomic_mass * Ni_sum_floor);
+  const BoutReal pressure_minimum =
+      floor_recovery.enabled ? density_floor * floor_recovery.temperature : 0.0;
   // Initial pressure: this state's E and K_|| with K⊥ from the last output
   // state. Equivalent to reusing the previous Pi_sum corrected for the change in
   // (E - K_||), so only the change in K⊥ is left for the iteration. Before the
   // first output the guess is K⊥ = 0.
   // Pressure guards must be consistent before the first Phi correction.
-  Pi_sum = floor((2. / 3) * (Eion - ion_KE_parallel - ion_KE_perp_guess), 0.0);
+  Pi_sum =
+      floor((2. / 3) * (Eion - ion_KE_parallel - ion_KE_perp_guess), pressure_minimum);
   bout::ion_energy::applyNeumannPressureBoundary(Pi_sum);
   psi = pressure_weight * Pi_sum;
   applyPsiBoundary();
@@ -1231,12 +1231,14 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
 
       // Calculate pressure
       // E = Cv * P + (1/2) m n v^2 + K_\perp
-      // Ensure that P does not go negative.
+      // Recovery protects the thermal reserve, including states whose positive
+      // total energy is smaller than their kinetic energy.
       if (!phi_relaxation_adaptive) {
-        Pi_sum = floor((2. / 3) * (Eion - ion_KE_parallel - ion_KE_perp), 0.0);
+        Pi_sum =
+            floor((2. / 3) * (Eion - ion_KE_parallel - ion_KE_perp), pressure_minimum);
       } else {
         const Field3D target =
-            floor((2. / 3) * (Eion - ion_KE_parallel - ion_KE_perp), 0.0);
+            floor((2. / 3) * (Eion - ion_KE_parallel - ion_KE_perp), pressure_minimum);
         const Field3D defect = target - Pi_sum;
         pressure_error = max(abs(defect) / (abs(Pi_sum) + phi_atol), false) / phi_rtol;
         // The previous MAX and SUM requests are waited together after this
@@ -1364,6 +1366,19 @@ void EvolveVorticityIonEnergy::transform_impl(GuardedOptions& state) {
   have_solution = true; // phi and ion_KE_perp are converged for this state
   if (radial_model.walls) {
     computeWallRates();
+  }
+  if (floor_recovery.enabled) {
+    const BoutReal thermal_minimum = 1.5 * pressure_minimum;
+    const Field3D kinetic_energy = ion_KE_parallel + ion_KE_perp;
+    floor_energy_source =
+        floor_recovery.rate(Eion_unfloored - kinetic_energy, thermal_minimum);
+    // Transport uses a positive thermal reserve. Keep the raw solver energy
+    // for the recovery source, thermal-margin diagnostics and restart files.
+    Eion = floor(Eion, thermal_minimum);
+    BOUT_FOR(i, Eion.getRegion("RGN_NOBNDRY")) {
+      Eion[i] = std::max(Eion[i], kinetic_energy[i] + thermal_minimum);
+    }
+    mesh->communicate(Eion);
   }
 
   auto fields = state["fields"];

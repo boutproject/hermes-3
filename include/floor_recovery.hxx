@@ -21,7 +21,7 @@ struct FloorRecovery {
                .withDefault(10.0);
     const BoutReal temperature_eV =
         settings["floor_recovery_temperature"]
-            .doc("Temperature defining pressure and total-ion-energy floors [eV]")
+            .doc("Temperature defining pressure and ion thermal-energy floors [eV]")
             .withDefault(0.1);
     if (!std::isfinite(time) || time <= 0 || !std::isfinite(temperature_eV)
         || temperature_eV <= 0) {

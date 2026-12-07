@@ -266,28 +266,39 @@ solver values have fallen below small floors. Enable it with
    [hermes]
    floor_recovery = true          # Default false: opt in to artificial sources.
    floor_recovery_time = 10       # Relaxation time in units of 1/Omega_ci.
-   floor_recovery_temperature = 0.1 # eV; defines pressure and Eion thresholds.
+   floor_recovery_temperature = 0.1 # eV; defines pressure and thermal thresholds.
 
 Each evolved species uses its configured ``density_floor`` for particles
-and that density times the recovery temperature for pressure. The total-ion
-energy threshold is :math:`E_{\min}=\tfrac32 n_{\min}T_{\rm recovery}`, using
-``evolve_vorticity_ion_energy:density_floor``. In normalised units the
-sources are
+and that density times the recovery temperature for pressure. Ion-energy
+recovery protects the thermal reserve
+:math:`H_{\min}=\tfrac32 n_{\min}T_{\rm recovery}`, using
+``evolve_vorticity_ion_energy:density_floor``. Its total-energy threshold
+includes the recovered kinetic energy:
+:math:`E_{\min}=K_{\parallel i}+K_{\perp i}+H_{\min}`.
+In normalised units the sources are
 
 .. math::
 
    S_n=\frac{\max(n_{\min}-n_{\rm solver},0)}{\tau},\qquad
    Q_p=\frac{3}{2}\frac{\max(p_{\min}-p_{\rm solver},0)}{\tau},\qquad
-   Q_E=\frac{\max(E_{\min}-E_{\rm solver},0)}{\tau}.
+   Q_E=\frac{\max(K_{\parallel i}+K_{\perp i}+H_{\min}-E_{\rm solver},0)}{\tau}.
 
 Sources act only in physical cells and use the solver values before
 flooring. Density and pressure retain their existing nonnegative physics
-states; ion-energy recovery and transport use at least :math:`E_{\min}` while
-this experiment is enabled. The saved evolving density, pressure and Eion
+states. During ion potential/pressure recovery, the common pressure is
+bounded below by :math:`n_{\min}T_{\rm recovery}`. The energy source uses
+both kinetic contributions from that converged recovery, and total-energy
+transport uses at least :math:`E_{\min}`. Thus positive total energy that is
+smaller than the kinetic energy also activates recovery.
+The saved evolving density, pressure and Eion
 fields retain the unfloored solver values, including any remaining deficits.
 Reconstructed temperatures use the physics state. Direct density/pressure
 evolution is required; logarithmic evolution is not supported by this
-experiment.
+experiment. These finite-time sources relax solver deficits; they do not
+instantly project the stored solver state onto the floor. The reconstructed
+ion thermal energy is positive while recovery is enabled. Because the
+thermal reserve uses ``density_floor`` rather than the local ion density,
+``floor_recovery_temperature`` is not a local temperature floor.
 
 Recovery particles enter with zero momentum and zero total energy. In a
 pressure equation, velocity dilution contributes mixing heat

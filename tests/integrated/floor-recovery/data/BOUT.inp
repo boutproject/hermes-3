@@ -4,7 +4,8 @@ NXPE = 1
 MYG = 2
 
 [mesh]
-nx = 12
+# Keep rank-local arrays distinct from the global size when split over two ranks.
+nx = 20
 ny = 8
 nz = 9
 Lrad = 0.05

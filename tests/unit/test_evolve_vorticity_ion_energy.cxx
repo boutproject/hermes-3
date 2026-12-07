@@ -166,6 +166,69 @@ TEST_F(EvolveVorticityIonEnergyTest,
               integral(Field3D{source + 0.3}), 1e-12);
 }
 
+TEST_F(EvolveVorticityIonEnergyTest,
+       FloorRecoveryProtectsThermalEnergyIncludingBothKineticContributions) {
+  mesh->getCoordinates()->setNon_uniform(false);
+  for (const auto* inverse : {"fv", "spectral"}) {
+    for (const auto* relaxation : {"none", "adaptive"}) {
+      SCOPED_TRACE(std::string{inverse} + "/" + relaxation);
+      FakeSolver solver;
+      auto options = makeOptions();
+      options["hermes"]["floor_recovery"] = true;
+      options["hermes"]["floor_recovery_time"] = 4.0;
+      options["hermes"]["floor_recovery_temperature"] = 0.3;
+      options["test"]["density_floor"] = 0.02;
+      options["test"]["phi_solver"] = inverse;
+      options["test"]["phi_relaxation"] = relaxation;
+      options["polarisation_drift"]["chi_solver"] = inverse;
+      IonEnergyTestSystem component("test", options, &solver);
+      declareSpecies(component);
+      const Field3D vort = makeField<Field3D>(
+          [&](const Ind3D& i) { return 0.02 * sin(2 * PI * i.z() / nz); });
+      for (const BoutReal raw_energy : {0.04, -0.1, 2.0}) {
+        SCOPED_TRACE(raw_energy);
+        auto state = makeState();
+        state["species"]["d+"]["velocity"] = Field3D{0.4};
+        state["species"]["he++"]["velocity"] = Field3D{-0.3};
+        solver.setState({{"Vort", vort}, {"Eion", Field3D{raw_energy}}});
+        component.transform(state);
+        // Inspect the physics energy before finally() restores the raw state.
+        const Field3D physics_energy = copy(solver.getState()["Eion"].as<Field3D>());
+        component.finally(state);
+        const auto output = diagnostics(component);
+        const Field3D parallel = output["ion_KE_parallel"].as<Field3D>();
+        const Field3D perpendicular = output["ion_KE_perp"].as<Field3D>();
+        const Field3D recovery = output["Eion_source_floor_recovery"].as<Field3D>();
+        const Field3D margin = output["ion_thermal_margin"].as<Field3D>();
+        const Field3D pressure = state["species"]["d+"]["pressure"].as<Field3D>()
+                                 + state["species"]["he++"]["pressure"].as<Field3D>();
+        const BoutReal thermal_minimum = 1.5 * 0.02 * 0.3;
+        EXPECT_GT(max(perpendicular, false), 1e-6);
+        EXPECT_TRUE(IsFieldEqual(parallel, 0.125, "RGN_NOBNDRY", 1e-12));
+        BOUT_FOR_SERIAL(i, parallel.getRegion("RGN_NOBNDRY")) {
+          const BoutReal kinetic = parallel[i] + perpendicular[i];
+          const BoutReal expected =
+              std::max(kinetic + thermal_minimum - raw_energy, 0.0) / 4.0;
+          EXPECT_NEAR(recovery[i], expected, 1e-12);
+          EXPECT_NEAR(margin[i], raw_energy - kinetic, 1e-12);
+          EXPECT_GE(physics_energy[i] - kinetic, thermal_minimum - 1e-12);
+          EXPECT_GE(1.5 * pressure[i], thermal_minimum - 1e-12);
+          if (raw_energy == 2.0) {
+            EXPECT_EQ(recovery[i], 0.0);
+            EXPECT_EQ(physics_energy[i], raw_energy);
+          }
+        }
+        EXPECT_NEAR(
+            output["balance_ion_energy_energy_floor_recovery_source"].as<BoutReal>(),
+            integral(recovery), 1e-12);
+        EXPECT_TRUE(IsFieldEqual(solver.getState()["Eion"].as<Field3D>(), raw_energy,
+                                 "RGN_NOBNDRY"));
+        EXPECT_EQ(output["ion_phi_rhs_fails"].as<int>(), 0);
+      }
+    }
+  }
+}
+
 TEST_F(EvolveVorticityIonEnergyTest, AdaptiveWallRecoveryPreservesTheFixedPoint) {
   mesh->getCoordinates()->setNon_uniform(false);
   std::vector<Options> outputs;
