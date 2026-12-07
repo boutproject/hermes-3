@@ -1345,6 +1345,13 @@ Example: To add He+ ionisation: :code:`he+ + e -> he+2 + 2e` one could
    Amjuel data is not available for this reaction, which is why He+ ionisation hasn't already been
    added.
 
+.. _sec-fci:
+
+Flux Coordinate Independent approach (Fci)
+--------------
+
+This section concerns the implementation details of Fci.
+
 .. _sec-tests:
 
 Tests
