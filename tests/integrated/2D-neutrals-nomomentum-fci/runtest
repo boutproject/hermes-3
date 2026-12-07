@@ -12,12 +12,12 @@ from numpy import abs, array, log, max, mean, sqrt
 gridpath = "../../../grids/MMS_slab_xz/"
 
 
-def gridname(ny):
-    return gridpath + f"MMS_straight_slab_{ny + 4}_1_{ny}_False.fci.grid.nc"
+def gridname(nx):
+    return gridpath + f"MMS_straight_slab_{nx + 4}_1_{nx}_False.fci.grid.nc"
 
 
-# List of NY values to use
-nylist = [16, 32]
+# List of NX values to use
+nxlist = [16, 32]
 
 nout = 20
 timestep = 1e4 / nout
@@ -30,8 +30,8 @@ results = {}
 for var in varnames:
     results[var] = {"l2": [], "inf": []}
 
-for ny in nylist:
-    args = f"mesh:file={gridname(ny)} nout={nout} timestep={timestep}"
+for nx in nxlist:
+    args = f"mesh:file={gridname(nx)} nout={nout} timestep={timestep}"
 
     print("Running with " + args)
 
@@ -42,7 +42,7 @@ for ny in nylist:
     cmd = "../../../hermes-3 " + args
     # Launch using MPI
     _, out = launch_safe(cmd, nproc=nproc, pipe=True)
-    Path(f"run.log.{ny}").write_text(out)
+    Path(f"run.log.{nx}").write_text(out)
 
     # Collect data
     for var in varnames:
@@ -57,13 +57,13 @@ for ny in nylist:
         print(f"Error norm {var}: l-2 {l2:f} l-inf {linf:f}")
 
 # Calculate grid spacing
-dy = 1.0 / array(nylist)
+dx = 1.0 / array(nxlist)
 
 success = True
 
 for var in varnames:
     l2 = results[var]["l2"]
-    order = log(l2[-1] / l2[-2]) / log(dy[-1] / dy[-2])
+    order = log(l2[-1] / l2[-2]) / log(dx[-1] / dx[-2])
     print(f"Convergence order {var} = {order:f}")
 
     if order < 1.8:
