@@ -348,6 +348,8 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
   // Units of particles per cubic meter per second
   density_source = 0.0;
   mesh->get(density_source, std::string("N") + name + "_src");
+  // When run as MMS, turn of the sources from the input file in the physics model
+  // Otherwise the sources are double-counter
   // Allow the user to override the source
   density_source =
       isMMS
