@@ -501,7 +501,14 @@ endif()
 
 # Compile-time options
 
-set(SLOPE_LIMITERS MC VanAlbada WENO3 MinMod Upwind Superbee)
+set(SLOPE_LIMITERS
+    MC
+    VanAlbada
+    VanAlbadaSmooth
+    WENO3
+    MinMod
+    Upwind
+    Superbee)
 set(HERMES_SLOPE_LIMITER
     MC
     CACHE STRING "Set advection slope limiter")
