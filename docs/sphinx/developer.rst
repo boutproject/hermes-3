@@ -1352,6 +1352,26 @@ Flux Coordinate Independent approach (Fci)
 
 This section concerns the implementation details of Fci.
 
+.. _subsec-fci-slices:
+
+Parallel slices
+~~~~~~~~~~~~~~~
+
+.. _subsec-fci-domain-grids:
+
+Domain and grids
+~~~~~~~~~~~~~~~~
+
+.. _subsec-fci-boundary-conditions:
+
+Boundary conditions
+~~~~~~~~~~~~~~~
+
+.. _subsec-fci-operators:
+
+Boundary conditions
+~~~~~~~~~~~~~~
+
 .. _sec-tests:
 
 Tests
