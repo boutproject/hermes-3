@@ -1,4 +1,5 @@
 #include <cmath>
+#include <limits>
 
 #include <bout/bout_types.hxx>
 #include <bout/region.hxx>
@@ -21,6 +22,84 @@ using namespace bout::globals;
 
 // Reuse the "standard" fixture for FakeMesh
 using BraginskiiCollisionsTest = FakeMeshFixture;
+
+TEST_F(BraginskiiCollisionsTest,
+       ElectronIonCeilingPreservesReciprocityAndOtherCollisionChannels) {
+  for (const BoutReal seconds : {1.0, 1e-8}) {
+    SCOPED_TRACE(seconds);
+    Options options{{"units",
+                     {{"eV", 50.0},
+                      {"meters", 1.0},
+                      {"seconds", seconds},
+                      {"inv_meters_cubed", 1e19}}},
+                    {"test", {{"ei_multiplier", 2.5}}}};
+    const Options initial{
+        {"species",
+         {{"e",
+           {{"density", 1.0}, {"temperature", 0.001}, {"charge", -1}, {"AA", 1. / 1836}}},
+          {"d+", {{"density", 0.4}, {"temperature", 0.1}, {"charge", 1}, {"AA", 2}}},
+          {"he++", {{"density", 0.3}, {"temperature", 0.2}, {"charge", 2}, {"AA", 4}}}}}};
+    const SpeciesInformation species({"e"}, {}, {"d+", "he++"}, {});
+    BraginskiiCollisions baseline("test", options, nullptr);
+    baseline.declareAllSpecies(species);
+    Options raw = initial.copy();
+    baseline.transform(raw);
+    for (const BoutReal ceiling : {-1.0, 0.0, 1e4, 1e8, 1e12}) {
+      SCOPED_TRACE(ceiling);
+      options["test"]["ei_frequency_ceiling"].force(ceiling);
+      BraginskiiCollisions component("test", options, nullptr);
+      component.declareAllSpecies(species);
+      Options state = initial.copy();
+      component.transform(state);
+      const auto& electrons = state["species"]["e"];
+      const auto& raw_electrons = raw["species"]["e"];
+      const Field3D self_rate =
+          get<Field3D>(electrons["collision_frequencies"]["e_e_coll"]);
+      EXPECT_TRUE(IsFieldEqual(
+          self_rate, get<Field3D>(raw_electrons["collision_frequencies"]["e_e_coll"])));
+      Field3D total_rate = copy(self_rate);
+      for (const auto* ion : {"d+", "he++"}) {
+        const std::string forward = std::string{"e_"} + ion + "_coll";
+        const std::string reverse = std::string{ion} + "_e_coll";
+        const Field3D rate = get<Field3D>(electrons["collision_frequencies"][forward]);
+        const Field3D raw_rate =
+            get<Field3D>(raw_electrons["collision_frequencies"][forward]);
+        const Field3D reverse_rate =
+            get<Field3D>(state["species"][ion]["collision_frequencies"][reverse]);
+        const BoutReal ni = get<BoutReal>(initial["species"][ion]["density"]);
+        const BoutReal ai = get<BoutReal>(initial["species"][ion]["AA"]);
+        BOUT_FOR_SERIAL(i, rate.getRegion("RGN_NOBNDRY")) {
+          const BoutReal expected =
+              ceiling > 0 ? ceiling * seconds * std::tanh(raw_rate[i] / seconds / ceiling)
+                          : raw_rate[i];
+          EXPECT_NEAR(rate[i], expected, 1e-12 * expected);
+          EXPECT_NEAR(rate[i] / 1836, ai * ni * reverse_rate[i], 1e-12 * rate[i] / 1836);
+          if (ceiling > 0) {
+            EXPECT_LE(rate[i], ceiling * seconds);
+          }
+        }
+        total_rate += rate;
+      }
+      EXPECT_TRUE(IsFieldEqual(get<Field3D>(electrons["collision_frequency"]), total_rate,
+                               "RGN_NOBNDRY", 1e-12 * max(total_rate, false)));
+      EXPECT_TRUE(IsFieldEqual(
+          get<Field3D>(state["species"]["d+"]["collision_frequencies"]["d+_he++_coll"]),
+          get<Field3D>(raw["species"]["d+"]["collision_frequencies"]["d+_he++_coll"])));
+    }
+  }
+}
+
+TEST_F(BraginskiiCollisionsTest, ElectronIonCeilingRejectsNonfiniteValues) {
+  for (const BoutReal ceiling : {std::numeric_limits<BoutReal>::infinity(),
+                                 -std::numeric_limits<BoutReal>::infinity(),
+                                 std::numeric_limits<BoutReal>::quiet_NaN()}) {
+    Options options{
+        {"units",
+         {{"eV", 1.0}, {"meters", 1.0}, {"seconds", 1.0}, {"inv_meters_cubed", 1.0}}},
+        {"test", {{"ei_frequency_ceiling", ceiling}}}};
+    EXPECT_THROW(BraginskiiCollisions("test", options, nullptr), BoutException);
+  }
+}
 
 TEST_F(BraginskiiCollisionsTest, ElectronIonLowTemperatureContinuity) {
   const BoutReal Tnorm = 50.;

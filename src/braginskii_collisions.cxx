@@ -61,6 +61,16 @@ BraginskiiCollisions::BraginskiiCollisions(const std::string& name, Options& all
   ei_multiplier = options["ei_multiplier"]
                       .doc("User-set arbitrary multiplier on electron-ion collision rate")
                       .withDefault<BoutReal>(1.0);
+  ei_frequency_ceiling =
+      options["ei_frequency_ceiling"]
+          .doc("Soft ceiling on each electron-ion collision frequency [s^-1], "
+               "applied after ei_multiplier as ceiling*tanh(nu/ceiling). "
+               "<= 0 disables it (default -1). Reciprocal ion-electron rates "
+               "are derived from the limited frequency.")
+          .withDefault<BoutReal>(-1.0);
+  if (!std::isfinite(ei_frequency_ceiling)) {
+    throw BoutException("{}: ei_frequency_ceiling must be finite", name);
+  }
 
   diagnose =
       options["diagnose"].doc("Output additional diagnostics?").withDefault<bool>(false);
@@ -255,7 +265,12 @@ void BraginskiiCollisions::transform_impl(GuardedOptions& state) {
                                 Te[i], Ti[i]);
           }
 #endif
-          return nu;
+          // Limit the physical electron-side frequency before collide() derives
+          // the reciprocal ion-side rate, preserving pairwise momentum exchange.
+          // tanh retains the low-frequency limit without a sharp transition.
+          return ei_frequency_ceiling > 0.0
+                     ? ei_frequency_ceiling * std::tanh(nu / ei_frequency_ceiling)
+                     : nu;
         });
 
         collide(electrons, species, nu_ei / Omega_ci);

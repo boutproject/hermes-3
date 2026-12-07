@@ -40,6 +40,8 @@ struct BraginskiiCollisions : public NamedComponent<BraginskiiCollisions> {
   /// The user can also set
   ///
   ///   - ei_multiplier   arbitrary multiplier on electron-ion collision rate
+  ///   - ei_frequency_ceiling  optional soft ceiling per electron-ion pair [s^-1];
+  ///                           <= 0 disables it (default -1)
   ///
   BraginskiiCollisions(const std::string& name, Options& alloptions, Solver*);
 
@@ -59,6 +61,7 @@ private:
       neutral_neutral;
 
   BoutReal ei_multiplier; // Arbitrary user-set multiplier on electron-ion collisions
+  BoutReal ei_frequency_ceiling; // Soft ceiling on the multiplied physical rate [s^-1]
 
   /// Calculated collision rates saved for post-processing and use by other components
   /// Saved in options, the BOUT++ dictionary-like object

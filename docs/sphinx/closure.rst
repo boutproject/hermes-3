@@ -131,6 +131,29 @@ All of the collision frequencies are added to the state in ``species["collision_
 They are also available as diagnostics, e.g. ``Kd+e_coll`` is the ion-electron collision
 frequency.
 
+An optional soft ceiling can reduce electron-ion collision rates in cold cells:
+
+.. code-block:: ini
+
+   [braginskii_collisions]
+   ei_frequency_ceiling = 1e8  # s^-1; default -1 disables the ceiling.
+
+For each electron-ion pair, the electron-side frequency is replaced by
+
+.. math::
+
+   \nu_{ei}^{\rm limited}
+     = \nu_{\max}\tanh\left(\frac{\nu_{ei}}{\nu_{\max}}\right).
+
+The ceiling is applied after ``ei_multiplier`` and before deriving the
+reciprocal ion-electron frequency. Pairwise momentum exchange therefore
+uses the same limited rate for both species. The limited frequencies are
+used by friction, heat exchange and transport components that read them,
+and are saved by the collision diagnostics. Electron-electron, ion-ion
+and neutral collision rates are unaffected. The limit applies per pair;
+the sum over several ion species can exceed it. Any finite value less than
+or equal to zero disables the ceiling. Nonfinite values are rejected.
+
 Theory
 ----------
 
