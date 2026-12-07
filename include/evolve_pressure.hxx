@@ -6,6 +6,7 @@
 #include "component.hxx"
 #include "domain_balance.hxx"
 #include "floor_recovery.hxx"
+#include "parallel_cooling.hxx"
 #include <bout/field3d.hxx>
 
 /// Evolves species pressure in time
@@ -29,6 +30,8 @@ struct EvolvePressure : public NamedComponent<EvolvePressure> {
   ///   - precon               Enable preconditioner? Note: solver may not use it even if
   ///                          enabled.
   ///   - p_div_v              Use p * Div(v) form? Default is v * Grad(p) form
+  ///   - parallel_cooling_epsilon  Pressure scale [Pa] suppressing net parallel cooling;
+  ///                              default 0 disables the artificial heat source.
   ///   - thermal_conduction   Include parallel heat conduction? Default is true
   ///   - dissipative          Add dissipation for parallel advection in Fci
   ///
@@ -68,6 +71,8 @@ private:
   Field3DParallel P;    ///< Pressure (normalised)
   Field3DParallel T, N; ///< Temperature, density
   FloorRecovery floor_recovery;
+  ParallelCooling parallel_cooling;
+  Field3D parallel_cooling_source;
   Field3D P_unfloored, floor_energy_source;
 
   bool bndry_flux;

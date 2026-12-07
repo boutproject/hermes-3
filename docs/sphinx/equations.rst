@@ -201,6 +201,25 @@ where :math:`S_E` is the ``energy_source`` (thermal energy source),
 and :math:`S_N` is the density source. If conduction has been
 calculated, it will be included in the ``energy_source`` term.
 
+The optional ``parallel_cooling_epsilon`` setting adds heat that suppresses
+net parallel cooling at low pressure. Its value is a pressure in Pa; the
+default zero disables it. For the default pressure equation, the combined
+thermal-energy rate is
+
+.. math::
+
+   R_\parallel=-\frac52\operatorname{Div}_{\parallel,\rm FV}(P v_\parallel)
+                +v_\parallel\operatorname{Grad}_\parallel P.
+
+Only its negative part is reduced by :math:`P/(P+\epsilon)`; positive rates
+are retained. With ``p_div_v=true``, the combined advection and pressure-work
+rate for that form is used instead. The cancelled cooling is an artificial
+energy source, saved as ``E<species>_parallel_cooling`` when diagnosing and
+in ``balance_pressure_<species>_thermal_<species>_parallel_cooling``. The
+original face fluxes and work diagnostics remain available.
+See :ref:`subsec-ion-parallel-cooling` for configuration and the ion-energy
+equivalent.
+
 Notes:
 
 - Heat conduction through the boundary is turned off currently. This is because

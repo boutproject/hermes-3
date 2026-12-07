@@ -4,9 +4,43 @@
 
 #include "evolve_density.hxx"
 #include "evolve_pressure.hxx"
+#include "parallel_cooling.hxx"
 #include "quasineutral.hxx"
 
+#include <limits>
+
 using FloorRecoveryTest = FakeMeshFixture_tmpl<7, 7, 5, false, 2, 2>;
+
+TEST_F(FloorRecoveryTest, ParallelCoolingPreservesHeatingAndNormalisesPressureScale) {
+  const Options units{{"eV", 3.0}, {"inv_meters_cubed", 2.0}};
+  Options options{{"parallel_cooling_epsilon", 0.2 * SI::qe * 3.0 * 2.0}};
+  ParallelCooling cooling(options, units);
+  EXPECT_NEAR(cooling.epsilon, 0.2, 1e-15);
+  for (BoutReal pressure : {-1.0, 0.0, 0.2, 2.0, 1e6}) {
+    for (BoutReal rate : {-3.0, 0.0, 3.0}) {
+      const Field3D source = cooling.source(Field3D{pressure}, Field3D{rate});
+      const BoutReal factor = std::max(pressure, 0.0) / (std::max(pressure, 0.0) + 0.2);
+      const BoutReal modified = rate >= 0 ? rate : factor * rate;
+      EXPECT_TRUE(IsFieldEqual(source, modified - rate, "RGN_NOBNDRY", 1e-14));
+      for (const auto& i : source.getRegion("RGN_BNDRY")) {
+        EXPECT_EQ(source[i], 0.0);
+      }
+    }
+  }
+  options["parallel_cooling_epsilon"].force(0.0);
+  ParallelCooling disabled(options, units);
+  EXPECT_FALSE(disabled.enabled());
+  EXPECT_TRUE(IsFieldEqual(disabled.source(Field3D{0.0}, Field3D{-3.0}), 0.0));
+}
+
+TEST_F(FloorRecoveryTest, ParallelCoolingRejectsInvalidPressureScales) {
+  const Options units{{"eV", 1.0}, {"inv_meters_cubed", 1.0}};
+  for (BoutReal epsilon : {-1.0, std::numeric_limits<BoutReal>::infinity(),
+                           std::numeric_limits<BoutReal>::quiet_NaN()}) {
+    Options options{{"parallel_cooling_epsilon", epsilon}};
+    EXPECT_THROW(ParallelCooling(options, units), BoutException);
+  }
+}
 
 TEST_F(FloorRecoveryTest, RawDeficitsRecoverWithColdParticleMixingAndNeutrality) {
   FakeSolver solver;

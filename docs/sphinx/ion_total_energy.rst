@@ -323,10 +323,69 @@ separate from prescribed input heating. All powers cover the simulated domain.
 The unfloored ion thermal-margin diagnostics continue to expose deficits.
 
 A finite relaxation source does not prove positivity or eliminate continuing
-losses. The Eion threshold is a fixed total-energy floor: it does not trigger
-solely because :math:`E_i-K_\parallel-K_\perp` is negative when Eion exceeds
-that threshold. Existing low-density momentum projections retain their
-separate role.
+losses. The Eion threshold includes the kinetic-energy contributions and
+therefore responds to thermal deficits even when Eion is positive.
+Existing low-density momentum projections retain their separate role.
+
+.. _subsec-ion-parallel-cooling:
+
+Suppressing parallel cooling at low pressure
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An independent optional experiment adds heat to reduce the combined net
+parallel advection and pressure-work cooling:
+
+.. code-block:: ini
+
+   [e]
+   parallel_cooling_epsilon = 0.1  # Pa; default 0 disables the source.
+
+   [evolve_vorticity_ion_energy]
+   parallel_cooling_epsilon = 0.1  # Pa; applies to the total ion pressure.
+
+The two settings independently control electrons and ions. They do not
+require ``floor_recovery=true``. Values must be finite and nonnegative.
+For nonnegative pressure :math:`P` and signed unlimited thermal rate
+:math:`R_\parallel`, the added source and modified rate are
+
+.. math::
+
+   Q_{\rm parallel\ cooling}
+     &= \frac{\epsilon}{P+\epsilon}\max(-R_\parallel,0),\\
+   R_\parallel^{\rm modified}
+     &= \max(R_\parallel,0)
+       +\frac{P}{P+\epsilon}\min(R_\parallel,0).
+
+The factor is applied to the combined rate, so cancelling advection and
+work terms do not create additional heat. Heating remains unchanged.
+Pressure is clamped to zero for the factor if it is negative.
+
+For ions, let :math:`D_E` be the existing FV divergence of the total parallel
+energy flux and :math:`D_K` the same FV divergence applied to parallel
+kinetic energy alone. The thermal rate used for this experiment is
+
+.. math::
+
+   R_{\parallel i} = -D_E+D_K
+       +\sum_s v_{\parallel s}\operatorname{Grad}_\parallel P_s.
+
+Both divergences are summed over ions. Their difference isolates thermal
+advection from the actual total-energy face flux, including the FV
+limiter. Parallel kinetic-energy advection is excluded from the suppression.
+The common pressure is :math:`P=\sum_s P_s`, including stationary ions.
+
+The positive source is added to Eion and recorded as
+``Eion_source_parallel_cooling`` and
+``balance_ion_energy_ion_energy_parallel_cooling``. With diagnostics enabled,
+``ion_parallel_thermal_rate`` records the unlimited rate. Electron pressure
+has the corresponding source and balance diagnostics described in
+:ref:`sec-evolve_pressure`.
+
+This source acts only in physical cells. The original face fluxes,
+momentum equations and pressure-work terms are retained, so the added
+heat must be included when interpreting the energy balance. It does not
+suppress other cooling processes or prove positivity of the complete
+thermal-energy evolution.
 
 .. _subsec-ion-energy-potential-solves:
 

@@ -752,7 +752,8 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
            readWrite("fields:ion_reynolds_z"), readWrite("fields:DivJReynolds"),
            readWrite("fields:DivJdia"), readWrite("fields:ion_wall_rate"),
            readWrite("fields:ion_viscous_x"), readWrite("fields:ion_diamagnetic_x")}),
-      floor_recovery(alloptions) {
+      floor_recovery(alloptions),
+      parallel_cooling(alloptions[name], alloptions["units"]) {
 
   auto& options = alloptions[name];
   if (floor_recovery.enabled) {
@@ -1615,6 +1616,11 @@ void EvolveVorticityIonEnergy::finally(const Options& state) {
   // Each species carries its own parallel enthalpy and kinetic energy.
   // Read these from the completed state so boundary values are available.
   DivEparallel = 0.0;
+  Field3D parallel_pressure;
+  if (parallel_cooling.enabled()) {
+    parallel_pressure = zeroFrom(Eion);
+    parallel_thermal_rate = zeroFrom(Eion);
+  }
   forAllIons(state["species"], [&](const Options& species) {
     if (!species.isSet("velocity")) {
       return;
@@ -1628,11 +1634,37 @@ void EvolveVorticityIonEnergy::finally(const Options& state) {
                                      ? get<Field3D>(state["fastest_wave"])
                                      : sqrt(get<Field3D>(species["temperature"]) / AA);
     Field3D flow_ylow;
-    DivEparallel += FV::Div_par_mod<hermes::Limiter>(energy, V, fastest_wave, flow_ylow);
+    const Field3D divergence =
+        FV::Div_par_mod<hermes::Limiter>(energy, V, fastest_wave, flow_ylow);
+    DivEparallel += divergence;
     balance.addTargets("ion_energy", "target", flow_ylow);
+    if (parallel_cooling.enabled()) {
+      const Field3D kinetic_energy = 0.5 * AA * N * SQ(V);
+      Field3D kinetic_flow;
+      const Field3D kinetic_divergence =
+          FV::Div_par_mod<hermes::Limiter>(kinetic_energy, V, fastest_wave, kinetic_flow);
+      // Isolate the thermal part of the actual total-energy face flux. The
+      // limited FV operator is nonlinear, so separately advecting 5/2 P would
+      // not reproduce the thermal contribution to the existing energy flux.
+      // V Grad(P) converts pressure-force kinetic work back to thermal energy.
+      parallel_thermal_rate +=
+          -divergence + kinetic_divergence + V * Grad_par(P.asField3DParallel());
+    }
   });
+  if (parallel_cooling.enabled()) {
+    // Include pressure of stationary ions in the common thermal reservoir.
+    forAllIons(state["species"], [&](const Options& species) {
+      parallel_pressure += get<Field3D>(species["pressure"]);
+    });
+    parallel_cooling_source =
+        parallel_cooling.source(parallel_pressure, parallel_thermal_rate);
+  }
 
   Eion_src = sumIonEnergySources(state["species"]);
+  if (parallel_cooling.enabled()) {
+    Eion_src += parallel_cooling_source;
+    balance.set("ion_energy", "parallel_cooling", parallel_cooling_source);
+  }
   if (floor_recovery.enabled) {
     Eion_src += floor_energy_source;
     balance.set("ion_energy", "floor_recovery", floor_energy_source);
@@ -1701,6 +1733,9 @@ void EvolveVorticityIonEnergy::finally(const Options& state) {
     }
     if (floor_recovery.enabled) {
       energy_source_diagnostics["floor_recovery"] = floor_energy_source;
+    }
+    if (parallel_cooling.enabled()) {
+      energy_source_diagnostics["parallel_cooling"] = parallel_cooling_source;
     }
   }
 
@@ -2040,6 +2075,15 @@ void EvolveVorticityIonEnergy::outputVars(Options& state) {
                    {{"time_dimension", "t"}, {"units", "J m^-3"}, {"conversion", Pnorm}});
     set_with_attrs(state["ion_KE_perp"], ion_KE_perp,
                    {{"time_dimension", "t"}, {"units", "J m^-3"}, {"conversion", Pnorm}});
+    if (parallel_cooling.enabled()) {
+      set_with_attrs(
+          state["ion_parallel_thermal_rate"], parallel_thermal_rate,
+          {{"time_dimension", "t"},
+           {"units", "W m^-3"},
+           {"conversion", Pnorm * Omega_ci},
+           {"description", "Unlimited parallel enthalpy advection plus "
+                           "pressure work, excluding kinetic-energy advection"}});
+    }
     set_with_attrs(
         state["ddt(Eion)"], ddt(Eion),
         {{"time_dimension", "t"}, {"units", "W m^-3"}, {"conversion", Pnorm * Omega_ci}});

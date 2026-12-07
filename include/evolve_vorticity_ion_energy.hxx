@@ -15,6 +15,7 @@
 #include "floor_recovery.hxx"
 #include "fv_laplace_xz.hxx"
 #include "guarded_options.hxx"
+#include "parallel_cooling.hxx"
 
 #include <array>
 #include <limits>
@@ -180,6 +181,8 @@ struct EvolveVorticityIonEnergy : public NamedComponent<EvolveVorticityIonEnergy
   ///   - diagnose             Output additional diagnostic fields? Default false
   ///   - poloidal_flows       Include poloidal ExB flows? Default false
   ///   - viscosity            Kinematic viscosity [m^2/s], default 0.0
+  ///   - parallel_cooling_epsilon  Total ion pressure scale [Pa] suppressing net
+  ///                              parallel thermal cooling; default 0 disables it.
   ///   - hyper_z: float, default -1.0
   ///     Hyper-viscosity in Z. < 0 means off
   ///   - phi_max_iterations   Recovery iteration limit, default 100
@@ -221,6 +224,8 @@ private:
   Field3D vorticity{0.0};            ///< Physical vorticity, including ordinary guards
   Field3D Eion;                      ///< Evolving ion energy
   FloorRecovery floor_recovery;
+  ParallelCooling parallel_cooling;
+  Field3D parallel_cooling_source, parallel_thermal_rate;
   Field3D Eion_unfloored, floor_energy_source;
 
   Field3D ion_KE_parallel; ///< Parallel ion kinetic energy K_||i
@@ -237,8 +242,8 @@ private:
   Field3D viscous_heating{0.0};          ///< Discrete Phi DivJviscous - DivEviscous
   Field3D electron_viscous_heating{0.0}; ///< Electron mass fraction of viscous heating
 
-  BoutReal hyper_z;                   ///< Hyper-viscosity in Z
-  
+  BoutReal hyper_z; ///< Hyper-viscosity in Z
+
   Field3D phi{0.0}; ///< Electrostatic potential ϕ
   Field3D Pi_sum;   ///< Total ion pressure
 

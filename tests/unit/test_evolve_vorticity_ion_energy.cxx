@@ -848,6 +848,102 @@ TEST_F(EvolveVorticityIonEnergyTest, ParallelFluxCarriesEnthalpyAndKineticEnergy
                            "RGN_NOBNDRY", 1e-12));
 }
 
+TEST_F(IonEnergyParallelTest, ParallelCoolingPreservesHeatingAndKineticEnergyTransport) {
+  getMesh().ix_separatrix = -1;
+  mesh->getCoordinates()->setNon_uniform(false);
+  for (BoutReal pressure_scale : {0.0, 0.001, 1.0}) {
+    for (BoutReal sign : {-1.0, 1.0}) {
+      SCOPED_TRACE(pressure_scale);
+      SCOPED_TRACE(sign);
+      const Field3D profile =
+          makeField<Field3D>([](const Ind3D& i) { return 1.0 + 0.1 * i.y(); });
+      Field3D baseline, baseline_divergence;
+      for (bool enabled : {false, true}) {
+        FakeSolver solver;
+        auto options = makeOptions();
+        options["test"]["average_atomic_mass"].force(2.0);
+        options["test"]["parallel_cooling_epsilon"] = enabled ? 0.1 * SI::qe : 0.0;
+        IonEnergyTestSystem component("test", options, &solver);
+        component.declareAllSpecies(SpeciesInformation({"e"}, {}, {"d+"}, {}));
+        solver.setState({{"Vort", Field3D{0.0}}, {"Eion", Field3D{1.5}}});
+        Options state{{"species",
+                       {{"e", {{"charge", -1.0}, {"pressure", Field3D{1.0}}}},
+                        {"d+",
+                         {{"charge", 1.0},
+                          {"AA", 2.0},
+                          {"density", Field3D{1.0}},
+                          {"velocity", Field3D{0.0}}}}}}};
+        component.transform(state);
+        state["species"]["d+"]["density"].force(profile);
+        state["species"]["d+"]["pressure"].force(Field3D{pressure_scale * profile});
+        state["species"]["d+"]["velocity"].force(Field3D{sign});
+        state["fastest_wave"] = Field3D{1.0};
+        component.finally(state);
+        const Field3D rate = copy(solver.getTimeDerivs()["Eion"].as<Field3D>());
+        auto output = diagnostics(component);
+        if (!enabled) {
+          baseline = copy(rate);
+          baseline_divergence = copy(output["DivEparallel"].as<Field3D>());
+          EXPECT_FALSE(output.isSet("Eion_source_parallel_cooling"));
+          continue;
+        }
+        const Field3D heat = output["Eion_source_parallel_cooling"].as<Field3D>();
+        const Field3D thermal_rate = output["ion_parallel_thermal_rate"].as<Field3D>();
+        for (const auto& i : rate.getRegion("RGN_NOBNDRY")) {
+          const BoutReal thermal = -0.15 * sign * pressure_scale;
+          const BoutReal expected_heat =
+              std::max(-thermal, 0.0) * 0.1 / (pressure_scale * profile[i] + 0.1);
+          EXPECT_NEAR(thermal_rate[i], thermal, 1e-12);
+          EXPECT_NEAR(heat[i], expected_heat, 1e-12);
+          EXPECT_NEAR(rate[i], baseline[i] + expected_heat, 1e-12);
+          if (pressure_scale == 0.0) {
+            EXPECT_NEAR(rate[i], -0.1 * sign, 1e-12); // Pure kinetic transport.
+          }
+        }
+        EXPECT_TRUE(IsFieldEqual(output["DivEparallel"].as<Field3D>(),
+                                 baseline_divergence, "RGN_NOBNDRY", 1e-12));
+        EXPECT_TRUE(
+            IsFieldEqual(output["Eion_src"].as<Field3D>(), heat, "RGN_NOBNDRY", 1e-12));
+        EXPECT_NEAR(
+            output["balance_ion_energy_ion_energy_parallel_cooling"].as<BoutReal>(),
+            integral(heat), 1e-12);
+      }
+    }
+  }
+}
+
+TEST_F(IonEnergyParallelTest, ParallelCoolingUsesCombinedAndStationaryIonPressure) {
+  getMesh().ix_separatrix = -1;
+  mesh->getCoordinates()->setNon_uniform(false);
+  for (bool stationary : {false, true}) {
+    FakeSolver solver;
+    auto options = makeOptions();
+    options["test"]["parallel_cooling_epsilon"] = 0.1 * SI::qe;
+    IonEnergyTestSystem component("test", options, &solver);
+    declareSpecies(component);
+    solver.setState({{"Vort", Field3D{0.0}}, {"Eion", Field3D{3.0}}});
+    auto state = makeState();
+    component.transform(state);
+    const Field3D pressure =
+        makeField<Field3D>([](const Ind3D& i) { return 0.001 * (1.0 + 0.1 * i.y()); });
+    state["species"]["d+"]["pressure"].force(pressure);
+    state["species"]["he++"]["pressure"].force(pressure);
+    state["species"]["d+"]["velocity"] = Field3D{1.0};
+    if (!stationary) {
+      state["species"]["he++"]["velocity"] = Field3D{-1.0};
+    }
+    state["fastest_wave"] = Field3D{1.0};
+    component.finally(state);
+    auto output = diagnostics(component);
+    const Field3D heat = output["Eion_source_parallel_cooling"].as<Field3D>();
+    for (const auto& i : heat.getRegion("RGN_NOBNDRY")) {
+      const BoutReal expected =
+          stationary ? 0.00015 * 0.1 / (2 * pressure[i] + 0.1) : 0.0;
+      EXPECT_NEAR(heat[i], expected, 1e-12);
+    }
+  }
+}
+
 TEST_F(EvolveVorticityIonEnergyTest, ParticleSourcesCarryTransferredEnergy) {
   for (const bool injection : {false, true}) {
     SCOPED_TRACE(injection);

@@ -21,6 +21,75 @@ using EvolvePressureTest = FakeMeshFixture;
 
 using PressureHeatingTest = FakeMeshFixture_tmpl<5, 9, 3, false, 2, 2>;
 
+TEST_F(PressureHeatingTest, ParallelCoolingLimitsNetSinkAndRetainsOriginalFaceFluxes) {
+  getMesh().ix_separatrix = 0;
+  mesh->getCoordinates()->setNon_uniform(false);
+  for (bool p_div_v : {false, true}) {
+    for (BoutReal scale : {0.001, 1.0}) {
+      for (BoutReal sign : {-1.0, 1.0}) {
+        SCOPED_TRACE(p_div_v);
+        SCOPED_TRACE(scale);
+        SCOPED_TRACE(sign);
+        const Field3D pressure = makeField<Field3D>(
+            [&](const Ind3D& i) { return scale * (1.0 + 0.1 * i.y()); });
+        Field3D baseline, baseline_flow;
+        BoutReal baseline_work = 0.0, baseline_out = 0.0;
+        for (bool limit : {false, true}) {
+          FakeSolver solver;
+          Options options{
+              {"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
+              {"e",
+               {{"thermal_conduction", false},
+                {"diagnose", true},
+                {"numerical_viscous_heating", false},
+                {"p_div_v", p_div_v},
+                {"parallel_cooling_epsilon", limit ? 0.1 * SI::qe : 0.0}}}};
+          EvolvePressure component("e", options, &solver);
+          solver.setState({{"Pe", pressure}});
+          Options state{
+              {"fastest_wave", 2.0},
+              {"species",
+               {{"e", {{"AA", 1.0}, {"density", 1.0}, {"velocity", Field3D{sign}}}}}}};
+          component.transform(state);
+          component.finally(state);
+          const Field3D rate = 1.5 * solver.getTimeDerivs()["Pe"].as<Field3D>();
+          Options output{
+              {"Nnorm", 1.0}, {"Tnorm", 1.0}, {"rho_s0", 1.0}, {"Omega_ci", 1.0}};
+          component.outputVars(output);
+          if (!limit) {
+            baseline = copy(rate);
+            baseline_flow = copy(output["efe_adv_ylow"].as<Field3D>());
+            baseline_work = output["balance_pressure_e_thermal_e_pressure_work"];
+            baseline_out = output["balance_pressure_e_thermal_e_out_parallel"];
+            EXPECT_FALSE(output.isSet("Ee_parallel_cooling"));
+            continue;
+          }
+          const Field3D heat = output["Ee_parallel_cooling"].as<Field3D>();
+          for (const auto& i : rate.getRegion("RGN_NOBNDRY")) {
+            const BoutReal expected =
+                baseline[i] >= 0.0 ? baseline[i]
+                                   : baseline[i] * pressure[i] / (pressure[i] + 0.1);
+            EXPECT_NEAR(rate[i], expected, 1e-12);
+            EXPECT_NEAR(rate[i] - baseline[i], heat[i], 1e-12);
+          }
+          EXPECT_TRUE(IsFieldEqual(output["efe_adv_ylow"].as<Field3D>(), baseline_flow,
+                                   "RGN_NOBNDRY", 1e-12));
+          EXPECT_NEAR(output["balance_pressure_e_thermal_e_pressure_work"].as<BoutReal>(),
+                      baseline_work, 1e-12);
+          EXPECT_NEAR(output["balance_pressure_e_thermal_e_out_parallel"].as<BoutReal>(),
+                      baseline_out, 1e-12);
+          EXPECT_NEAR(
+              output["balance_pressure_e_thermal_e_sources"].as<BoutReal>(),
+              output["balance_pressure_e_thermal_e_parallel_cooling"].as<BoutReal>(),
+              1e-12);
+          EXPECT_NEAR(output["balance_pressure_e_thermal_e_out_other"].as<BoutReal>(),
+                      0.0, 1e-12);
+        }
+      }
+    }
+  }
+}
+
 TEST_F(PressureHeatingTest, DiagnosticHeatingMatchesAppliedEnergyCorrection) {
   getMesh().ix_separatrix = 0;
   Field3D velocity{0.0};

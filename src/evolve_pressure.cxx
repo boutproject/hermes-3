@@ -31,7 +31,8 @@ using bout::globals::mesh;
 EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* solver)
     : NamedComponent(name, {readOnly("species:{name}:{inputs}", Regions::Interior),
                             readWrite("species:{name}:{outputs}")}),
-      name(name), floor_recovery(alloptions) {
+      name(name), floor_recovery(alloptions),
+      parallel_cooling(alloptions[name], alloptions["units"]) {
 
   auto& options = alloptions[name];
 
@@ -305,6 +306,9 @@ void EvolvePressure::finally(const Options& state) {
   balance.add(quantity, "out_parallel", 0.0);
   balance.add(quantity, "pressure_work", 0.0);
   balance.add(quantity, "numerical_heat", 0.0);
+  if (parallel_cooling.enabled()) {
+    parallel_cooling_source = zeroFrom(P);
+  }
   if (species.isSet("velocity")) {
     const Field3D V = get<Field3D>(species["velocity"]);
 
@@ -338,6 +342,11 @@ void EvolvePressure::finally(const Options& state) {
       E_VgradP = V * Grad_par(P.asField3DParallel());
       ddt(P) += (2. / 3) * E_VgradP;
       balance.set(quantity, "pressure_work", E_VgradP);
+    }
+    if (parallel_cooling.enabled()) {
+      const Field3D thermal_rate =
+          -(p_div_v ? 1.5 : 2.5) * parallel + (p_div_v ? E_PdivV : E_VgradP);
+      parallel_cooling_source = parallel_cooling.source(Pfloor, thermal_rate);
     }
     flow_ylow_advection *= 5. / 2; // Energy flow
     flow_ylow = flow_ylow_advection;
@@ -425,6 +434,10 @@ void EvolvePressure::finally(const Options& state) {
   Sp = final_source;
   if (species.isSet("energy_source")) {
     Sp += (2. / 3) * get<Field3D>(species["energy_source"]); // For diagnostic output
+  }
+  if (parallel_cooling.enabled()) {
+    Sp += (2. / 3) * parallel_cooling_source;
+    balance.set(quantity, "parallel_cooling", parallel_cooling_source);
   }
   if (floor_recovery.enabled) {
     Field3D mixing_heat = zeroFrom(P);
@@ -626,6 +639,16 @@ void EvolvePressure::outputVars(Options& state) {
            {"source", "evolve_pressure"}});
     }
 
+    if (parallel_cooling.enabled()) {
+      set_with_attrs(
+          state["E" + name + "_parallel_cooling"], parallel_cooling_source,
+          {{"time_dimension", "t"},
+           {"units", "W m^-3"},
+           {"conversion", Pnorm * Omega_ci},
+           {"long_name", name + " artificial heat cancelling parallel cooling"},
+           {"species", name},
+           {"source", "parallel_cooling"}});
+    }
     if (numerical_viscous_heating) {
       set_with_attrs(
           state[std::string("E") + name + std::string("_nvh")], 1.5 * Sp_nvh,
