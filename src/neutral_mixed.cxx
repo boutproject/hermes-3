@@ -465,14 +465,14 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
   }
 
   mesh->communicate(Nn, Pn, NVn);
-  if (!mesh->isFci()) {
-    Nn.clearParallelSlices();
-    Pn.clearParallelSlices();
-    NVn.clearParallelSlices();
-  } else {
+  if (mesh->isFci()) {
     Nn.applyParallelBoundary();
     Pn.applyParallelBoundary();
     NVn.applyParallelBoundary();
+  } else {
+    Nn.clearParallelSlices();
+    Pn.clearParallelSlices();
+    NVn.clearParallelSlices();
   }
 
   Nn = floor(Nn, 0.0);
