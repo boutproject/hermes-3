@@ -1405,6 +1405,12 @@ Domain and grids
 Boundary conditions
 ~~~~~~~~~~~~~~~
 
+Considering that the information about values along the field line are stored in the parallel slices and not y-guards, boundary conditions have to
+be set in a different way compared to the field-aligned way. There is extensive documentation about the different boundary iterators in the
+`BOUT++ documentation <https://bout-dev.readthedocs.io/en/latest/user_docs/boundary_options.html#y-boundaries>`_. The Fci branch is guarded against
+the field-aligned iterator by throwing an error. Albeit not yet consistently implemented, the Fci-handling of boundary conditions is envisioned to
+handle both field-aligned and Fci boundaries.
+
 .. _subsec-fci-operators:
 
 Boundary conditions
