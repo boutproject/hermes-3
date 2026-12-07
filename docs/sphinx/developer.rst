@@ -1357,13 +1357,13 @@ This section concerns the implementation details of Fci.
 Parallel slices
 ~~~~~~~~~~~~~~~
 
-Parallel slices is the data structure in which a cell stores values of fields that are not located in the center of the cell, but the 
+Parallel slices is the data structure in which a cell stores values of fields that are not located in the center of the cell, but the
 values that are obtained when one traces the center of the cell along the magnetic field to a different cross section. There are two direction to move,
-the forwards and backwards direction along the field line. The tracing is done in Zoidberg, which supplies the information where the field line intersects 
+the forwards and backwards direction along the field line. The tracing is done in Zoidberg, which supplies the information where the field line intersects
 the different cross sections. The values of field A along the field line can be accessed using
 
 .. code-block:: ini
-   
+
    BOUT_FOR(i, A.getRegion("RGN_NOBNDRY")) {
       const auto iyp = i.yp();
       const auto iym = i.ym();
@@ -1377,7 +1377,7 @@ The slices are required to calculate e.g. parallel derivatives. This makes imple
 
    A.clearParallelSlices();
 
-dangerous when not properly guarded when run with Fci. This will most likely throw an error that indicates, that parallel slices are missing in 
+dangerous when not properly guarded when run with Fci. This will most likely throw an error that indicates, that parallel slices are missing in
 a parallel derivative. Parallel slices are not by default calculated or interpolated. This can be done in two ways. The first one is via using
 
 .. code-block:: ini
