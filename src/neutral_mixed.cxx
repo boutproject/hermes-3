@@ -154,6 +154,10 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
                           .withDefault<BoutReal>(0.1)
                       / get<BoutReal>(alloptions["units"]["eV"]);
 
+  dissipative = options["dissipative"]
+                    .doc("Lax flux in the parallel advection in Fci?")
+                    .withDefault<bool>(mesh->isFci());
+
   pressure_floor = density_floor * temperature_floor;
 
   precondition = options["precondition"]
@@ -969,8 +973,8 @@ void NeutralMixed::finally(const Options& state) {
   /////////////////////////////////////////////////////
   // Neutral density
   TRACE("Neutral density");
-  ddt(Nn) = -FV::Div_par_mod<ParLimiter>(Nn, Vn, sound_speed,
-                                         pf_adv_par_ylow); // Parallel advection
+  ddt(Nn) = -FV::Div_par_mod<ParLimiter>(Nn, Vn, sound_speed, pf_adv_par_ylow, true,
+                                         dissipative); // Parallel advection
 
   // Perpendicular diffusion
   if (nonorthogonal_operators) {

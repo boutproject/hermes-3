@@ -38,8 +38,8 @@ private:
   Field3DParallel Vn;                     ///< Neutral parallel velocity
   Field3DParallel Tn;                     ///< Neutral temperature
   Field3DParallel Nnlim, Pnlim, logPnlim; // Limited in regions of low density
-
-  BoutReal AA; ///< Atomic mass (proton = 1)
+  bool dissipative;                       ///< Dissipative Lax-flux for Fci
+  BoutReal AA;                            ///< Atomic mass (proton = 1)
 
   std::vector<std::string> collision_names; ///< Collisions used for collisionality
   std::string
