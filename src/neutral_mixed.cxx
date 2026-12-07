@@ -149,6 +149,10 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
                            .doc("Freeze evolution in low density regions?")
                            .withDefault<bool>(false);
 
+  if (mesh->isFci() && freeze_low_density) {
+    throw BoutException("freeze_low_density is not implemented for Fci!");
+  }
+
   temperature_floor = options["temperature_floor"]
                           .doc("Low temperature scale for low_T_diffuse_perp")
                           .withDefault<BoutReal>(0.1)
