@@ -962,6 +962,9 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
       options["viscosity"].doc("Kinematic viscosity [m^2/s]").withDefault<BoutReal>(0.0)
       / (Lnorm * Lnorm * Omega_ci);
   viscosity.applyBoundary("dirichlet");
+
+  hyper_z = options["hyper_z"].doc("Hyper-viscosity in Z. < 0 -> off").withDefault(-1.0);
+  
   // Keep the physical coefficient at radial faces. Dirichlet coefficient guards
   // would cancel nu at the wall and suppress even the free-slip viscous flux.
   if (radial_model.walls) {
@@ -1597,6 +1600,12 @@ void EvolveVorticityIonEnergy::finally(const Options& state) {
     ddt(Vort) = current_rhs + DivJviscous + ion_phi_dissipation;
   }
 
+  if (hyper_z > 0) {
+    // Form of hyper-viscosity to suppress zig-zags in Z
+    const auto* coord = Vort.getCoordinates();
+    ddt(Vort) -= hyper_z * SQ(SQ(coord->dz())) * D4DZ4(Vort);
+  }
+
   //////////////////////////////////////////////////////////
   // Ion energy equation
 
@@ -1694,6 +1703,15 @@ void EvolveVorticityIonEnergy::finally(const Options& state) {
 
   ddt(Eion) = -(DivEExB + DivEelectric + DivEparallel + DivEpol) - phi_Div_Je
               - electron_viscous_heating + Eion_src + external_heating;
+
+  if (hyper_z > 0) {
+    // Form of hyper-diffusion to suppress zig-zags in Z
+    const auto* coord = Eion.getCoordinates();
+    ddt(Eion) -= hyper_z * SQ(SQ(coord->dz())) * D4DZ4(Eion);
+  }
+
+  // Record energy balance diagnostics
+
   balance.set("ion_energy", "input", external_heating);
   balance.set("ion_energy", "out_exb", DivEExB);
   balance.set("ion_energy", "out_electric", DivEelectric);

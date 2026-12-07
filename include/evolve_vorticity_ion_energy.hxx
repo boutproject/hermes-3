@@ -180,6 +180,8 @@ struct EvolveVorticityIonEnergy : public NamedComponent<EvolveVorticityIonEnergy
   ///   - diagnose             Output additional diagnostic fields? Default false
   ///   - poloidal_flows       Include poloidal ExB flows? Default false
   ///   - viscosity            Kinematic viscosity [m^2/s], default 0.0
+  ///   - hyper_z: float, default -1.0
+  ///     Hyper-viscosity in Z. < 0 means off
   ///   - phi_max_iterations   Recovery iteration limit, default 100
   ///   - phi_atol             Potential convergence scale [eV], default 1.0
   ///   - phi_rtol             Recovery relative tolerance, default 1e-3
@@ -235,6 +237,8 @@ private:
   Field3D viscous_heating{0.0};          ///< Discrete Phi DivJviscous - DivEviscous
   Field3D electron_viscous_heating{0.0}; ///< Electron mass fraction of viscous heating
 
+  BoutReal hyper_z;                   ///< Hyper-viscosity in Z
+  
   Field3D phi{0.0}; ///< Electrostatic potential ϕ
   Field3D Pi_sum;   ///< Total ion pressure
 
