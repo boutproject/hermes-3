@@ -964,7 +964,7 @@ EvolveVorticityIonEnergy::EvolveVorticityIonEnergy(std::string name, Options& al
   viscosity.applyBoundary("dirichlet");
 
   hyper_z = options["hyper_z"].doc("Hyper-viscosity in Z. < 0 -> off").withDefault(-1.0);
-  
+
   // Keep the physical coefficient at radial faces. Dirichlet coefficient guards
   // would cancel nu at the wall and suppress even the free-slip viscous flux.
   if (radial_model.walls) {
@@ -1603,7 +1603,10 @@ void EvolveVorticityIonEnergy::finally(const Options& state) {
   if (hyper_z > 0) {
     // Form of hyper-viscosity to suppress zig-zags in Z
     const auto* coord = Vort.getCoordinates();
-    ddt(Vort) -= hyper_z * SQ(SQ(coord->dz())) * D4DZ4(Vort);
+    Field3D Vort_hyper = hyper_z * SQ(SQ(coord->dz())) * D4DZ4(Vort);
+    for (const auto& i : Vort.getRegion("RGN_NOBNDRY")) {
+      ddt(Vort)[i] -= Vort_hyper[i];
+    }
   }
 
   //////////////////////////////////////////////////////////
