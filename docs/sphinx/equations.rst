@@ -1580,6 +1580,21 @@ to write:
 The last term is not in general positive definite, so this simple form
 of viscosity could in some cases lead to cooling.
 
+A preconditioner is available for the axisymmetric component of vorticity, which is often the 
+stiffest part of the system of equations being solved. Enable with:
+
+.. code-block:: ini
+
+   [vorticity]
+   precondition_n0 = true
+
+See :ref:`sec-numerics_performance` for more details. If electron and/or ion Braginskii viscosity is 
+included, it is recommended to enable their respective preconditioners too otherwise parallel viscosity 
+may be the stiffest part of the system. As for all available physics-based preconditioners, this must 
+be used with the CVODE solver and  with ``solver:cvode_precon_method = user``. It is not currently compatible 
+with 3D metrics.
+
+
 .. doxygenstruct:: Vorticity
    :members:
 

@@ -16,10 +16,11 @@ CVODE
    A high-order time accurate solver. CVODE capability was initially
    developed for 3D turbulence simulations. By default, it's configured
    to be matrix-free and preconditioned using physical preconditioners
-   for electron conduction and neutral cross-field diffusion. It has
-   an adaptive order algorithm and will try to go as high order
-   in time as possible and take long timesteps. The timestep is limited either
-   by the truncation error (the time integration error) or, more commonly, by solver failures.
+   for electron conduction and neutral cross-field diffusion, as well as optional 
+   preconditioners for parallel viscosity and vorticity. It has an adaptive order 
+   algorithm and will try to go as high order in time as possible and take long timesteps. 
+   The timestep is limited either by the truncation error (the time integration error) or, 
+   more commonly, by solver failures.
    See the `developer page <https://computing.llnl.gov/
    projects/sundials/cvode>`__ for details. CVODE is required for 3D
    turbulence simulations. For 2D or 1D, it is generally very slow, but
@@ -91,44 +92,86 @@ rtol = 1e-5
    Relative tolerance for the solver, the primary driver of convergence.
    Available in all solvers.
 
-Axisymmetric vorticity preconditioner
+Physics-based preconditioners
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-With CVODE's ``cvode_precon_method = user``, enable the n=0 vorticity
-preconditioner in ``BOUT.inp``. Place the wave species' ``evolve_momentum``
-component before ``vorticity`` in the component list. The wave species defaults
-to electrons (``precondition_wave_species = e``).
+All physics-based preconditioners require the solver setting `cvode_precon_method = user`.
+
+Parallel thermal conduction
+"""""""""""""""""""""""""""
+
+Enable for a given plasma species using the species-level options in the input file, 
+e.g. to enable for both electrons and ions:
+
+.. code-block:: ini
+
+   [e]
+   precondition = true
+
+   [i]      # or [d+]
+   precondition = true
+   
+
+Neutral cross-field diffusion
+"""""""""""""""""""""""""""""
+
+Enable for a neutral species (e.g. `d`) using:
+
+.. code-block:: ini
+
+   [d]
+   precondition = true
+
+
+Parallel viscosity
+""""""""""""""""""
+
+If electron/ion Braginskii viscosities are included in the model, the parallel 
+viscosities can be preconditioned with:
+
+.. code-block:: ini
+
+   [braginskii_electron_viscosity]
+   precondition = true
+
+   [braginskii_ion_viscosity]
+   precondition = true
+
+Axisymmetric vorticity
+""""""""""""""""""""""
+
+Enable the vorticity preconditioner in ``BOUT.inp`` with:
 
 .. code-block:: ini
 
    [vorticity]
    precondition_n0 = true
 
-Hermes supplies the coefficients for the toroidally averaged parallel
-momentum and electrostatic potential equations. BOUT++'s ``CoupledXY``
-assembles and solves these equations together. Electromagnetic runs add
-the parallel vector potential as a third unknown. The matrix can be reused
-for ``precondition_n0_reuse_steps`` further steps (default 20) at fixed
-CVODE gamma. This solver requires BOUT++ with PETSc and two-dimensional
-metric coefficients. The backend uses PETSc defaults when you omit its
-solver options.
+Only the axisymmetric part is preconditioned because this is often the 
+stiffest part of the equations being solved, even in 3D turbulence simulations.  
 
-To use the direct solve from the six-rank electrostatic benchmark, add
-the following section. Set the reduction factor to the number of MPI ranks
-to keep the LU factorisation on one rank.
+A simplified and linearised system of equations containing the stiff shear Alfvén 
+wave is solved in each preconditioner call. This couples the parallel electron momentum
+with the electrostatic potential (and, in electromagnetic simulations, :math:`A_\parallel`).
+BOUT++'s ``CoupledXY`` interface assembles and solves these equations together. 
+The matrix can be reused for ``precondition_n0_reuse_steps`` further steps (default 10).
+This solver requires PETSc. 
+
+The backend uses PETSc defaults, or can be modified using a `[vorticity:no_solver:petsc]`
+section in the input file. For example, to solve via LU factorisation on one MPI rank using 
+PETSc's telescope preconditioner, the following options can be used:
 
 .. code-block:: ini
 
    [vorticity:n0_solver:petsc]
    ksp_type = preonly
    pc_type = telescope
-   pc_telescope_reduction_factor = 6
+   pc_telescope_reduction_factor = <NUM_TOTAL_RANKS>
    telescope_ksp_type = preonly
    telescope_pc_type = lu
 
-For a single MPI rank, use ``ksp_type = preonly`` and ``pc_type = lu``.
-For distributed LU with a PETSc build that includes MUMPS, use the
-following section.
+Alternatively, for distributed LU factorisation with a PETSc build that includes MUMPS, use the
+following:
 
 .. code-block:: ini
 
@@ -136,12 +179,6 @@ following section.
    ksp_type = preonly
    pc_type = lu
    pc_factor_mat_solver_type = mumps
-
-By default both residuals contribute to the solve and both receive
-corrections. To use only the vorticity residual and update only vorticity,
-set ``precondition_n0_couple_momentum = false`` in ``[vorticity]``. The
-potential perturbation still drives a parallel current, and the momentum
-component retains its own viscosity preconditioning when configured.
 
 
 Configuring SNES
