@@ -517,8 +517,8 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
     // Translate FA one-to-one to Fci
     if (sheath_fci) {
       mesh->getCoordinates()->getYBoundary().iter([&](auto& pnt) {
-        const BoutReal nnwall =
-            std::max(0.5 * (3.0 * pnt.current(Nn) - pnt.prev(Nn)), 0.0);
+        const BoutReal nnwall = (pnt.valid() < 1) ? std::max(pnt.current(Nn)), 0.0)
+            : std::max(0.5 * (3.0 * pnt.current(Nn) - pnt.prev(Nn)), 0.0);
         const BoutReal tnwall = pnt.current(Tn);
 
         pnt.next(Nn) = 2.0 * nnwall - pnt.current(Nn);
