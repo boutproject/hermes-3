@@ -210,6 +210,18 @@ TEST_F(VorticityTest, calculateDivJdia) {
                            0.0, "RGN_NOBNDRY"));
 }
 
+TEST_F(VorticityTest, PreconditionerRejectsSplitN0AtConstruction) {
+  FakeSolver solver;
+  Options options{{"units", {{"seconds", 1.0}, {"Tesla", 1.0}, {"meters", 1.0}}},
+                  {"vorticity", {{"precondition_n0", true}, {"split_n0", true}}}};
+  try {
+    Vorticity component("vorticity", options, &solver);
+    FAIL() << "Expected split_n0=true to be rejected";
+  } catch (const BoutException& error) {
+    EXPECT_NE(std::string(error.what()).find("split_n0=false"), std::string::npos);
+  }
+}
+
 class VorticityPreconTest : public FakeMeshFixture {
 protected:
   void SetUp() override {
@@ -224,8 +236,10 @@ protected:
     options["units"] = {{"seconds", 1.0}, {"meters", 1.0}, {"Tesla", 1.0}, {"eV", 1.0},
                         {"inv_meters_cubed", 1.0 / (SI::mu0 * SI::qe)}}; // beta = 1
     options["e"]["type"] = "evolve_momentum";
-    options["vorticity"] = {{"precondition_n0", true}, {"precondition_n0_sheath", false},
-                            {"phi_dissipation", false}, {"average_atomic_mass", 1.0}};
+    options["vorticity"] = {{"precondition_n0", true},
+                            {"precondition_n0_sheath", false},
+                            {"phi_dissipation", true},
+                            {"average_atomic_mass", 1.0}};
     options["vorticity"]["n0_solver"]["petsc"] = {{"ksp_type", "preonly"}, {"pc_type", "lu"}};
     Options scheduler_options{{"components", "e, vorticity"}, {"autosort", false}};
     scheduler = ComponentScheduler::create(scheduler_options, options, &solver);
@@ -241,6 +255,7 @@ protected:
 
   void checkCorrection(const Field3D& vort_rhs, BoutReal momentum_rhs,
                        BoutReal expected_momentum) {
+    state["sound_speed"] = 0.0;
     auto& vort = solver.timeDeriv3D("Vort");
     auto& momentum = solver.timeDeriv3D("NVe");
     vort = vort_rhs;
@@ -268,4 +283,29 @@ TEST_F(VorticityPreconTest, ElectromagneticMomentumDrivesVorticity) {
   // For delta Apar = 1, q = Grad_par(phi) + delta Apar = 2. Ampere's law gives
   // a momentum RHS of -4 - 2, and the corrected canonical momentum is -6 + 2 - 1.
   checkCorrection(Field3D{0.0}, -6.0, -5.0);
+}
+
+TEST_F(VorticityPreconTest, ViscousMomentumAndParallelPotentialDissipation) {
+  // phi = (1,-1,1), q = (-1,0,1). With unit viscosity and zero target flux,
+  // H q = Grad_par(phi) = (-2,0,2). The dissipative potential flux and
+  // Div_par(q) together contribute (-2.5,5,-2.5) to the vorticity RHS.
+  state["sound_speed"] = 2.;
+  auto& e = state["species"]["e"];
+  e["eta_par"] = 1.;
+  e["velocity"] = 0.;
+  e["sheath_velocity_closure"] = 1.;
+  auto& vort = solver.timeDeriv3D("Vort");
+  auto& momentum = solver.timeDeriv3D("NVe");
+  vort = 0.;
+  momentum = 0.;
+  for (auto i : phi.getRegion("RGN_NOBNDRY")) {
+    const auto middle = i.y() == 2;
+    phi[i] = middle ? -1. : 1.;
+    vort[i] = -4. * phi[i] + (middle ? 5. : -2.5);
+  }
+  scheduler->precon(state, 1.);
+  for (auto i : phi.getRegion("RGN_NOBNDRY")) {
+    EXPECT_NEAR(vort[i], -4. * phi[i], 1e-10);
+    EXPECT_NEAR(momentum[i], i.y() - 2., 1e-10);
+  }
 }
