@@ -17,9 +17,7 @@ Vorticity::N0Solver::N0Solver(Options& options) {
 #if BOUT_USE_METRIC_3D
   throw BoutException("precondition_n0 requires two-dimensional metric coefficients");
 #endif
-  wave_species = options["precondition_wave_species"]
-                     .doc("Species whose parallel momentum carries the n=0 current")
-                     .withDefault("e");
+  wave_species = "e";   // Unlikely to ever want to use any species other than electrons
   couple_momentum =
       options["precondition_n0_couple_momentum"]
           .doc("Include cross-corrections between vorticity and momentum residuals")
@@ -31,11 +29,11 @@ Vorticity::N0Solver::N0Solver(Options& options) {
                     .doc("Factor on the linearisation of phi_dissipation")
                     .withDefault(1.0);
   check = options["precondition_n0_check"]
-              .doc("Check n=0 operators against BOUT++")
+              .doc("Check the assembled matrix coefficients for the linear solve against BOUT++ finite difference stencils")
               .withDefault(false);
   reuse_steps = options["precondition_n0_reuse_steps"]
                     .doc("Further steps to reuse the factorisation at fixed gamma")
-                    .withDefault(20);
+                    .withDefault(10);
   if (reuse_steps < 0) {
     throw BoutException("precondition_n0_reuse_steps must be >= 0");
   }
