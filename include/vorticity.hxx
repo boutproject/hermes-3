@@ -67,7 +67,10 @@ struct Vorticity : public NamedComponent<Vorticity> {
   ///
   Vorticity(std::string name, Options& options, Solver* solver);
 
-  /// Bind the earlier momentum preconditioner that supplies the n=0 residual.
+  /// Give the vorticity preconditioner access to the preconditioned momentum residual.
+  /// This is necessary if electron viscosity is enabled and is preconditioned, as the 
+  /// vorticity preconditioner solves a coupled, simplified subset of the vorticity + 
+  /// potential + electron momentum block.   
   void bindPreconMomentum(const std::vector<std::unique_ptr<Component>>& components);
 
   /// Optional inputs
@@ -77,7 +80,7 @@ struct Vorticity : public NamedComponent<Vorticity> {
   ///
   void finally(const Options& state) override;
 
-  /// Opt-in axisymmetric (n=0) vorticity / parallel-momentum / potential preconditioner.
+  /// Axisymmetric vorticity + electron momentum + potential preconditioner
   void precon(const Options& state, BoutReal gamma) override;
 
   void outputVars(Options& state) override;
