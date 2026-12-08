@@ -152,34 +152,14 @@ stiffest part of the equations being solved, even in 3D turbulence simulations.
 
 A simplified and linearised system of equations containing the stiff shear Alfvén 
 wave is solved in each preconditioner call. This couples the parallel electron momentum
-with the electrostatic potential (and, in electromagnetic simulations, :math:`A_\parallel`).
+with the electrostatic potential (and, in electromagnetic simulations, the electromagnetic
+potential :math:`A_\parallel`).
 BOUT++'s ``CoupledXY`` interface assembles and solves these equations together. 
 The matrix can be reused for ``precondition_n0_reuse_steps`` further steps (default 10).
 This solver requires PETSc. 
 
 The backend uses PETSc defaults, or can be modified using a `[vorticity:no_solver:petsc]`
-section in the input file. For example, to solve via LU factorisation on one MPI rank using 
-PETSc's telescope preconditioner, the following options can be used:
-
-.. code-block:: ini
-
-   [vorticity:n0_solver:petsc]
-   ksp_type = preonly
-   pc_type = telescope
-   pc_telescope_reduction_factor = <NUM_TOTAL_RANKS>
-   telescope_ksp_type = preonly
-   telescope_pc_type = lu
-
-Alternatively, for distributed LU factorisation with a PETSc build that includes MUMPS, use the
-following:
-
-.. code-block:: ini
-
-   [vorticity:n0_solver:petsc]
-   ksp_type = preonly
-   pc_type = lu
-   pc_factor_mat_solver_type = mumps
-
+section in the input file.
 
 Configuring SNES
 ~~~~~~~~~~~~~~~~~~~~~
