@@ -854,12 +854,14 @@ void NeutralMixed::finally(const Options& state) {
   }
 
   // Communicate Dnn before potentially using it to derive kappa and eta
-  mesh->communicate(Dnn);
-  if (!mesh->isFci()) {
-    Dnn.clearParallelSlices();
-  }
   if (!isMMS) {
     Dnn.applyBoundary();
+  }
+
+  mesh->communicate(Dnn);
+
+  if (!mesh->isFci()) {
+    Dnn.clearParallelSlices();
   }
 
   // If limiters are combined, derive conduction and viscosity from Dnn
@@ -880,6 +882,15 @@ void NeutralMixed::finally(const Options& state) {
 
   // Apply boundary conditions
   // Note: these are defined using .setBoundary() in constructor
+  if (!isMMS) {
+    kappa_n_unlimited.applyBoundary();
+    kappa_n_perp.applyBoundary();
+    kappa_n_par.applyBoundary();
+    eta_n_unlimited.applyBoundary();
+    eta_n_perp.applyBoundary();
+    eta_n_par.applyBoundary();
+  }
+
   mesh->communicate(kappa_n_unlimited);
 
   mesh->communicate(kappa_n_perp);
@@ -892,22 +903,20 @@ void NeutralMixed::finally(const Options& state) {
 
   mesh->communicate(eta_n_par);
 
-  if (!mesh->isFci()) {
+  if (mesh->isFci()) {
+    kappa_n_unlimited.applyParallelBoundary("parallel_neumann_o1");
+    kappa_n_perp.applyParallelBoundary("parallel_neumann_o1");
+    kappa_n_par.applyParallelBoundary("parallel_neumann_o1");
+    eta_n_unlimited.applyParallelBoundary("parallel_neumann_o1");
+    eta_n_perp.applyParallelBoundary("parallel_neumann_o1");
+    eta_n_par.applyParallelBoundary("parallel_neumann_o1");
+  } else {
     kappa_n_unlimited.clearParallelSlices();
     kappa_n_perp.clearParallelSlices();
     kappa_n_par.clearParallelSlices();
     eta_n_unlimited.clearParallelSlices();
     eta_n_perp.clearParallelSlices();
     eta_n_par.clearParallelSlices();
-  }
-
-  if (!isMMS) {
-    kappa_n_unlimited.applyBoundary();
-    kappa_n_perp.applyBoundary();
-    kappa_n_par.applyBoundary();
-    eta_n_unlimited.applyBoundary();
-    eta_n_perp.applyBoundary();
-    eta_n_par.applyBoundary();
   }
 
   // Neutral diffusion parameters have the same boundary condition as Dnn
