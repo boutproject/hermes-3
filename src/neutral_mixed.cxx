@@ -120,11 +120,24 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
 
   sheath_ydown = options["sheath_ydown"]
                      .doc("Enable wall boundary conditions at ydown")
-                     .withDefault<bool>(true);
+                     .withDefault<bool>(!mesh->isFci());
 
   sheath_yup = options["sheath_yup"]
                    .doc("Enable wall boundary conditions at yup")
-                   .withDefault<bool>(true);
+                   .withDefault<bool>(!mesh->isFci());
+
+  if (mesh->isFci() && (sheath_ydown || sheath_yup)) {
+    throw BoutException(
+        "sheath_ydown and sheath_yup are non-functional in Fci. Please use sheath_fci!");
+  }
+
+  sheath_fci = options["sheath_fci"]
+                   .doc("Enable wall boundary conditions at in Fci?")
+                   .withDefault<bool>(mesh->isFci());
+
+  if (!mesh->isFci() && sheath_fci) {
+    throw BoutException("sheath_fci=True but not Fci.");
+  }
 
   zero_sheath_conductivity = options["zero_sheath_conductivity"]
                                  .doc("Prevents heat conduction through the sheath "
@@ -502,26 +515,29 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
   // Fci version
   if (mesh->isFci()) {
     // Translate FA one-to-one to Fci
-    mesh->getCoordinates()->getYBoundary().iter([&](auto& pnt) {
-      const BoutReal nnwall = std::max(0.5 * (3.0 * pnt.current(Nn) - pnt.prev(Nn)), 0.0);
-      const BoutReal tnwall = pnt.current(Tn);
+    if (sheath_fci) {
+      mesh->getCoordinates()->getYBoundary().iter([&](auto& pnt) {
+        const BoutReal nnwall =
+            std::max(0.5 * (3.0 * pnt.current(Nn) - pnt.prev(Nn)), 0.0);
+        const BoutReal tnwall = pnt.current(Tn);
 
-      pnt.next(Nn) = 2.0 * nnwall - pnt.current(Nn);
+        pnt.next(Nn) = 2.0 * nnwall - pnt.current(Nn);
 
-      // Zero gradient temperature, heat flux added later
-      pnt.next(Tn) = tnwall;
+        // Zero gradient temperature, heat flux added later
+        pnt.next(Tn) = tnwall;
 
-      // Set pressure consistent at the boundary
-      // Pn(r.ind, mesh->ystart - 1, jz) =
-      //     2. * nnwall * tnwall - Pn(r.ind, mesh->ystart, jz);
+        // Set pressure consistent at the boundary
+        // Pn(r.ind, mesh->ystart - 1, jz) =
+        //     2. * nnwall * tnwall - Pn(r.ind, mesh->ystart, jz);
 
-      // Zero-gradient pressure
-      pnt.next(Pn) = pnt.current(Pn);
+        // Zero-gradient pressure
+        pnt.next(Pn) = pnt.current(Pn);
 
-      // No flow into wall
-      pnt.next(Vn) = -pnt.current(Vn);
-      pnt.next(NVn) = -pnt.current(NVn);
-    });
+        // No flow into wall
+        pnt.next(Vn) = -pnt.current(Vn);
+        pnt.next(NVn) = -pnt.current(NVn);
+      });
+    }
   } else { // Non-Fci version
     if (sheath_ydown) {
       for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
