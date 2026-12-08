@@ -4,7 +4,11 @@
 #include "fake_solver.hxx"
 #include "fake_mesh_fixture.hxx"
 
+#include "../../include/component_scheduler.hxx"
 #include "../../include/vorticity.hxx"
+
+#include <bout/constants.hxx>
+#include <bout/petsclib.hxx>
 
 /// Global mesh
 namespace bout{
@@ -204,4 +208,64 @@ TEST_F(VorticityTest, calculateDivJdia) {
                            0.0, "RGN_NOBNDRY"));
   ASSERT_TRUE(IsFieldEqual(get<Field3D>(state["species"]["d+"]["energy_source"]),
                            0.0, "RGN_NOBNDRY"));
+}
+
+class VorticityPreconTest : public FakeMeshFixture {
+protected:
+  void SetUp() override {
+    if (!bout::build::has_petsc || bout::build::use_metric_3d) {
+      GTEST_SKIP() << "CoupledXY requires PETSc and the preconditioner uses 2D metrics";
+    }
+    // Keep PETSc initialised between tests, including repeated runs in one process.
+    static PetscLib petsc;
+    static_cast<FakeMesh*>(mesh)->ix_separatrix = 0; // Open field lines
+    auto& options = Options::root();
+    options["mesh"]["paralleltransform"]["type"] = "identity";
+    options["units"] = {{"seconds", 1.0}, {"meters", 1.0}, {"Tesla", 1.0}, {"eV", 1.0},
+                        {"inv_meters_cubed", 1.0 / (SI::mu0 * SI::qe)}}; // beta = 1
+    options["e"]["type"] = "evolve_momentum";
+    options["vorticity"] = {{"precondition_n0", true}, {"precondition_n0_sheath", false},
+                            {"phi_dissipation", false}, {"average_atomic_mass", 1.0}};
+    options["vorticity"]["n0_solver"]["petsc"] = {{"ksp_type", "preonly"}, {"pc_type", "lu"}};
+    Options scheduler_options{{"components", "e, vorticity"}, {"autosort", false}};
+    scheduler = ComponentScheduler::create(scheduler_options, options, &solver);
+    state["time"] = 0.0;
+    state["species"]["e"] = {{"AA", 1.0}, {"charge", -1.0}, {"density", 1.0}};
+
+    // Three cells along an open field line and one radial cell with Dirichlet faces.
+    // For phi = (-1, 0, 1), Grad_par(phi) = 1, Div_par(1) = -phi and L(phi) = -4 phi.
+    for (auto i : phi.getRegion("RGN_NOBNDRY")) {
+      phi[i] = i.y() - 2;
+    }
+  }
+
+  void checkCorrection(const Field3D& vort_rhs, BoutReal momentum_rhs,
+                       BoutReal expected_momentum) {
+    auto& vort = solver.timeDeriv3D("Vort");
+    auto& momentum = solver.timeDeriv3D("NVe");
+    vort = vort_rhs;
+    momentum = momentum_rhs;
+    scheduler->precon(state, 1.0);
+    for (auto i : phi.getRegion("RGN_NOBNDRY")) {
+      EXPECT_NEAR(vort[i], -4.0 * phi[i], 1e-12) << getIndexXYZ(i);
+      EXPECT_NEAR(momentum[i], expected_momentum, 1e-12) << getIndexXYZ(i);
+    }
+  }
+
+  FakeSolver solver;
+  std::unique_ptr<ComponentScheduler> scheduler;
+  Options state;
+  Field3D phi{0.0};
+};
+
+TEST_F(VorticityPreconTest, ElectrostaticVorticityDrivesMomentum) {
+  // The vorticity RHS is L(phi) + Div_par(Grad_par(phi)).
+  checkCorrection(-5.0 * phi, 0.0, 1.0);
+}
+
+TEST_F(VorticityPreconTest, ElectromagneticMomentumDrivesVorticity) {
+  state["fields"]["Apar"] = 0.0;
+  // For delta Apar = 1, q = Grad_par(phi) + delta Apar = 2. Ampere's law gives
+  // a momentum RHS of -4 - 2, and the corrected canonical momentum is -6 + 2 - 1.
+  checkCorrection(Field3D{0.0}, -6.0, -5.0);
 }

@@ -34,5 +34,15 @@ public:
     return ddts;
   }
 
+  /// Access the residual that a preconditioner updates in place.
+  Field3D& timeDeriv3D(const std::string& name) {
+    for (const auto& v : f3d) {
+      if (v.name == name) {
+        return *v.F_var;
+      }
+    }
+    throw BoutException("No registered 3D field named {}", name);
+  }
+
   int run() override { return 1; }
 };
