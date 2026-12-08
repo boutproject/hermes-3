@@ -1400,6 +1400,10 @@ When B and C have parallel slices, the parallel slices of A will contain the pro
 Domain and grids
 ~~~~~~~~~~~~~~~~
 
+The domain in Fci is most easily visualized as a toroidal arrangement of 2D grids that are coupled along the magnetic field via parallel slices. Each 2D grids spans the plasma poloidally in the x-z direction. x is the approximate radial direction and the z direction is going around the cross section poloidally. The y direction is designating the toroidal location of the 2D grid.
+
+This makes Fci domains structually incompatible with many field-aligned methods, such as FFTs or toroidal averages. These assumptions can we found throughout the code, and we strongly advise to raise errors by using the ``mesh->isFci()`` function. We greatly appretiate any effort in doing this, as this will simplify the effort to port any implementation to become Fci-compatible! :)
+
 .. _subsec-fci-boundary-conditions:
 
 Boundary conditions
@@ -1413,7 +1417,7 @@ handle both field-aligned and Fci boundaries.
 
 .. _subsec-fci-operators:
 
-Boundary conditions
+Operators
 ~~~~~~~~~~~~~~
 
 .. _sec-tests:
