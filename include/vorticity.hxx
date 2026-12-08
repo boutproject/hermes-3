@@ -61,16 +61,16 @@ struct Vorticity : public NamedComponent<Vorticity> {
   ///   - damp_core_vorticity: bool, default false
   ///     Damp axisymmetric component of vorticity in cell next to core boundary
   ///   - precondition_n0: bool, default false
-  ///     Coupled X-Y solve configured in [vorticity:n0_solver:petsc]
+  ///     Precondition axisymmetric vorticity and parallel momentum. Requires split_n0=false.
   ///   - precondition_n0_couple_momentum: bool, default true
   ///     Include cross-corrections between the vorticity and momentum residuals
   ///
   Vorticity(std::string name, Options& options, Solver* solver);
 
   /// Give the vorticity preconditioner access to the preconditioned momentum residual.
-  /// This is necessary if electron viscosity is enabled and is preconditioned, as the 
-  /// vorticity preconditioner solves a coupled, simplified subset of the vorticity + 
-  /// potential + electron momentum block.   
+  /// This is necessary if electron viscosity is enabled and is preconditioned, as the
+  /// vorticity preconditioner solves a coupled, simplified subset of the vorticity +
+  /// potential + electron momentum block.
   void bindPreconMomentum(const std::vector<std::unique_ptr<Component>>& components);
 
   /// Optional inputs
@@ -151,15 +151,15 @@ private:
   struct N0Solver {
     explicit N0Solver(Options& options);
     ~N0Solver();
-    std::string wave_species;
+    Options& options;
     bool sheath, check, couple_momentum;
     BoutReal dissipation;
     int reuse_steps;
-    const PreconditionedMomentum* momentum{nullptr}; // Owned by the wave species
+    const PreconditionedMomentum* momentum{
+        nullptr}; // Owned by the electron momentum component
     std::unique_ptr<CoupledXY> solver;
     struct System;
-    std::unique_ptr<System>
-        system; // Constructed when the axisymmetric block is first used
+    std::unique_ptr<System> system; // Created once the state supplies the active fields
   };
   std::optional<N0Solver> n0_solver;
 
