@@ -8,7 +8,10 @@
 #include "../../include/vorticity.hxx"
 
 #include <bout/constants.hxx>
+#include <bout/difops.hxx>
 #include <bout/petsclib.hxx>
+
+#include <cmath>
 
 /// Global mesh
 namespace bout{
@@ -210,18 +213,6 @@ TEST_F(VorticityTest, calculateDivJdia) {
                            0.0, "RGN_NOBNDRY"));
 }
 
-TEST_F(VorticityTest, PreconditionerRejectsSplitN0AtConstruction) {
-  FakeSolver solver;
-  Options options{{"units", {{"seconds", 1.0}, {"Tesla", 1.0}, {"meters", 1.0}}},
-                  {"vorticity", {{"precondition_n0", true}, {"split_n0", true}}}};
-  try {
-    Vorticity component("vorticity", options, &solver);
-    FAIL() << "Expected split_n0=true to be rejected";
-  } catch (const BoutException& error) {
-    EXPECT_NE(std::string(error.what()).find("split_n0=false"), std::string::npos);
-  }
-}
-
 class VorticityPreconTest : public FakeMeshFixture {
 protected:
   void SetUp() override {
@@ -241,8 +232,6 @@ protected:
                             {"phi_dissipation", true},
                             {"average_atomic_mass", 1.0}};
     options["vorticity"]["n0_solver"]["petsc"] = {{"ksp_type", "preonly"}, {"pc_type", "lu"}};
-    Options scheduler_options{{"components", "e, vorticity"}, {"autosort", false}};
-    scheduler = ComponentScheduler::create(scheduler_options, options, &solver);
     state["time"] = 0.0;
     state["species"]["e"] = {{"AA", 1.0}, {"charge", -1.0}, {"density", 1.0}};
 
@@ -253,8 +242,21 @@ protected:
     }
   }
 
+  void createComponents() {
+    Options scheduler_options{{"components", "e, vorticity"}, {"autosort", false}};
+    scheduler = ComponentScheduler::create(scheduler_options, Options::root(), &solver);
+  }
+
+  void splitPotential() {
+    Options::root()["vorticity"]["split_n0"] = true;
+    // Choose a metric with unit Y face coefficient in LaplaceXY.
+    mesh->getCoordinates()->setMetricTensorJB({1., 2., 1., 0., 0., -1., mesh},
+                                              {1., 1., 2., 0., 0., 1., mesh}, 1., 1.);
+  }
+
   void checkCorrection(const Field3D& vort_rhs, BoutReal momentum_rhs,
-                       BoutReal expected_momentum) {
+                       BoutReal expected_momentum, BoutReal polarisation = -4.0) {
+    createComponents();
     state["sound_speed"] = 0.0;
     auto& vort = solver.timeDeriv3D("Vort");
     auto& momentum = solver.timeDeriv3D("NVe");
@@ -262,7 +264,7 @@ protected:
     momentum = momentum_rhs;
     scheduler->precon(state, 1.0);
     for (auto i : phi.getRegion("RGN_NOBNDRY")) {
-      EXPECT_NEAR(vort[i], -4.0 * phi[i], 1e-12) << getIndexXYZ(i);
+      EXPECT_NEAR(vort[i], polarisation * phi[i], 1e-12) << getIndexXYZ(i);
       EXPECT_NEAR(momentum[i], expected_momentum, 1e-12) << getIndexXYZ(i);
     }
   }
@@ -278,6 +280,67 @@ TEST_F(VorticityPreconTest, ElectrostaticVorticityDrivesMomentum) {
   checkCorrection(-5.0 * phi, 0.0, 1.0);
 }
 
+TEST_F(VorticityPreconTest, SplitPotentialIncludesYFluxAtNeumannTargets) {
+  splitPotential();
+  // For phi = (-1, 0, 1), Neumann targets add
+  // -phi to the radial polarisation, while the parallel momentum sees Grad_par(phi) = 1.
+  checkCorrection(-6.0 * phi, 0.0, 1.0, -5.0);
+}
+
+TEST_F(VorticityPreconTest, SplitPotentialUsesDirichletTargetsForPolarisation) {
+  splitPotential();
+  Options::root()["laplacexy"]["y_bndry"] = "dirichlet";
+  // The target contribution becomes -3 phi, while the momentum gradient is still 1.
+  checkCorrection(-8.0 * phi, 0.0, 1.0, -7.0);
+}
+
+TEST_F(VorticityPreconTest, SplitPotentialRequiresYDerivatives) {
+  splitPotential();
+  Options::root()["laplacexy"]["include_y_derivs"] = false;
+  try {
+    checkCorrection(-5.0 * phi, 0.0, 1.0);
+    FAIL() << "Expected include_y_derivs=false to be rejected";
+  } catch (const BoutException& error) {
+    EXPECT_NE(std::string(error.what()).find("include_y_derivs=true"), std::string::npos);
+  }
+}
+
+TEST_F(VorticityPreconTest, SplitElectromagneticPotentialKeepsRadialAmpereOperator) {
+  splitPotential();
+  Options::root()["laplacexy"]["pf_bndry_dirichlet"] = false;
+  state["fields"]["Apar"] = 0.0;
+  // The inner Neumann face gives L(phi) = -3 phi. With delta Apar = 1 and
+  // q = 2 the radial Ampere equation still gives a momentum RHS of -6.
+  checkCorrection(phi, -6.0, -5.0, -3.0);
+}
+
+using SplitPolarisationTest = FakeMeshFixture_tmpl<6, 7, 3>;
+
+TEST_F(SplitPolarisationTest, FiniteVolumeActionInvertsWithLaplaceXY) {
+  if (!bout::build::has_petsc || bout::build::use_metric_3d) {
+    GTEST_SKIP();
+  }
+  static PetscLib petsc;
+  mesh->getCoordinates()->setMetricTensorJB({1., 2., 1., 0., 0., -1., mesh},
+                                            {1., 1., 2., 0., 0., 1., mesh}, 1., 1.);
+  Options options{{"y_bndry", "dirichlet"}, {"rtol", 1e-13}, {"pctype", "lu"}};
+  auto xy = LaplaceXY::create(mesh, &options);
+  Field2D coefficient{1.0}, phi{0.0};
+  // Even at the inner X face (Neumann), odd at the outer X and both Y faces (Dirichlet).
+  const auto kx = 0.5 * PI / (mesh->xend - mesh->xstart + 1);
+  const auto ky = PI / (mesh->yend - mesh->ystart + 1);
+  for (auto i : coefficient.getRegion("RGN_ALL")) {
+    coefficient[i] = 1.0 + 0.1 * i.x();
+    phi[i] = std::cos(kx * (i.x() - mesh->xstart + 0.5))
+             * std::sin(ky * (i.y() - mesh->ystart + 0.5));
+  }
+  xy->setCoefs(coefficient, 0.0);
+  const auto recovered = xy->solve(Laplace_perpXY(coefficient, phi), Field2D{0.0});
+  for (auto i : phi.getRegion("RGN_NOBNDRY")) {
+    EXPECT_NEAR(recovered[i], phi[i], 1e-10);
+  }
+}
+
 TEST_F(VorticityPreconTest, ElectromagneticMomentumDrivesVorticity) {
   state["fields"]["Apar"] = 0.0;
   // For delta Apar = 1, q = Grad_par(phi) + delta Apar = 2. Ampere's law gives
@@ -289,6 +352,7 @@ TEST_F(VorticityPreconTest, ViscousMomentumAndParallelPotentialDissipation) {
   // phi = (1,-1,1), q = (-1,0,1). With unit viscosity and zero target flux,
   // H q = Grad_par(phi) = (-2,0,2). The dissipative potential flux and
   // Div_par(q) together contribute (-2.5,5,-2.5) to the vorticity RHS.
+  createComponents();
   state["sound_speed"] = 2.;
   auto& e = state["species"]["e"];
   e["eta_par"] = 1.;
