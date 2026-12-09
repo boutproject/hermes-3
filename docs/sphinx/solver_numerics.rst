@@ -140,7 +140,7 @@ viscosities can be preconditioned with:
 Axisymmetric vorticity
 """"""""""""""""""""""
 
-Enable the vorticity preconditioner in ``BOUT.inp`` with:
+Enable the axisymmetric vorticity preconditioner in ``BOUT.inp`` with:
 
 .. code-block:: ini
 
@@ -151,12 +151,41 @@ Only the axisymmetric part is preconditioned because this is often the
 stiffest part of the equations being solved, even in 3D turbulence simulations.  
 
 A simplified and linearised system of equations containing the stiff shear Alfvén 
-wave is solved in each preconditioner call. This couples the parallel electron momentum
-with the electrostatic potential (and, in electromagnetic simulations, the electromagnetic
-potential :math:`A_\parallel`).
+wave is solved in each preconditioner call. This couples the parallel electron momentum :math:`nv`
+with the electrostatic potential :math:`\phi` (and, in electromagnetic simulations, the electromagnetic
+potential :math:`A_\parallel`). The preconditioner estimates the residuals :math:`\delta \phi`, 
+:math:`\delta nv`, and (if evolved) :math:`\delta A_\parallel`. 
+For a single ion species, and with no viscosity, the system solved is 
+
+.. math::
+
+   \begin{bmatrix}
+   1 & -\frac{\bar{n}}{\sqrt{B}} \nabla_\parallel & -\frac{\bar{n}}{\gamma \sqrt{B}} \\
+   -\frac{\gamma^2}{A_e} \nabla \cdot \left(\sqrt{B} \mathbf{b} \cdot \right) & K & -\gamma \nabla \cdot \left( \frac{\bar{n}}{A_i} \right) \\
+   \frac{\beta\gamma\sqrt{B}}{A_e} & 0 & -\frac{\partial}{\partial r} + \beta \frac{\bar{n}}{A_i}
+   \end{bmatrix} 
+   \begin{bmatrix}
+   \frac{\bar{n}}{\sqrt{B}} \left(\nabla_\parallel \delta \phi + \frac{\delta A_\parallel}{\gamma} \right) \\
+   \delta \phi \\
+   \delta A_\parallel
+   \end{bmatrix}
+   = 
+   \begin{bmatrix}
+   0 \\
+   -\bar{r}_\varpi + \frac{\gamma}{A_e} \nabla \cdot \left( \mathbf{b} \bar{r}_{nv} \right) \\
+   \frac{\beta}{A_e} \bar{r}_{nv}
+   \end{bmatrix}
+
+where :math:`\bar{r}_X` is the toroidally averaged Krylov residual for a given variable :math:`X`, 
+:math:`\bar{n}` is the toroidally averaged density, :math:`A_e` and :math:`A_i` are the normalised 
+electron and ion masses, :math:`\gamma` is the BDF step used in CVODE, :math:`\beta` is the normalised 
+electromagnetic beta. :math:`K` is an operator which accounts for boundary conditions and numerical (Lax) 
+dissipation in the electrostatic potential. If running an electrostatic simulation, 
+:math:`\delta A_\parallel=0` and only the first two rows are solved.
+
 BOUT++'s ``CoupledXY`` interface assembles and solves these equations together. 
-The matrix can be reused for ``precondition_n0_reuse_steps`` further steps (default 10).
-This solver requires PETSc. 
+The matrix can be reused for ``precondition_n0_reuse_steps`` further steps (default 10). 
+This solver requires PETSc and does not work with 3D metric coefficients. 
 
 The backend uses PETSc defaults, or can be modified using a `[vorticity:no_solver:petsc]`
 section in the input file.
