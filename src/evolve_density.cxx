@@ -41,6 +41,7 @@ EvolveDensity::EvolveDensity(std::string name, Options& alloptions, Solver* solv
       options["poloidal_flows"].doc("Include poloidal ExB flow").withDefault<bool>(true);
 
   density_floor = options["density_floor"].doc("Minimum density floor").withDefault(1e-7);
+  N_below_floor = AtOrBelowCounter(density_floor);
 
   const BoutReal temperature_floor =
       options["temperature_floor"]
@@ -218,6 +219,11 @@ void EvolveDensity::transform_impl(GuardedOptions& state) {
     ASSERT2(N.hasParallelSlices());
   }
   auto species = state["species"][name];
+  if (diagnose) {
+    // Count the evaluations in which the floors act on each cell
+    N_nonpositive.count(N);
+    N_below_floor.count(N);
+  }
   Field3DParallel floored_N = floor(N, 0.0);
   set(species["density"], floored_N); // Density in state always >= 0
   set(species["AA"], AA);             // Atomic mass
@@ -377,6 +383,26 @@ void EvolveDensity::outputVars(Options& state) {
                                                 {"source", "evolve_density"}});
 
   if (diagnose) {
+    // Fraction of RHS evaluations per output
+    set_with_attrs(
+        state[std::string("N") + name + std::string("_frac_nonpositive")],
+        N_nonpositive.fractionOfCallsAndReset(),
+        {{"time_dimension", "t"},
+         {"units", ""},
+         {"conversion", 1.0},
+         {"long_name", name + " fraction of RHS evaluations with density <= 0"},
+         {"species", name},
+         {"source", "evolve_density"}});
+    set_with_attrs(state[std::string("N") + name + std::string("_frac_below_floor")],
+                   N_below_floor.fractionOfCallsAndReset(),
+                   {{"time_dimension", "t"},
+                    {"units", ""},
+                    {"conversion", 1.0},
+                    {"long_name",
+                     name + " fraction of RHS evaluations with density <= density_floor"},
+                    {"species", name},
+                    {"source", "evolve_density"}});
+
     set_with_attrs(
         state[std::string("ddt(N") + name + std::string(")")], ddt(N),
         {{"time_dimension", "t"},
