@@ -61,7 +61,7 @@ struct Vorticity : public NamedComponent<Vorticity> {
   ///   - damp_core_vorticity: bool, default false
   ///     Damp axisymmetric component of vorticity in cell next to core boundary
   ///   - precondition_n0: bool, default false
-  ///     Precondition axisymmetric vorticity and parallel momentum. Requires split_n0=false.
+  ///     Precondition axisymmetric vorticity and parallel momentum.
   ///   - precondition_n0_couple_momentum: bool, default true
   ///     Include cross-corrections between the vorticity and momentum residuals
   ///

@@ -173,7 +173,7 @@ Field2D sheathResponse(const Options& state, const Options& species, BoutReal ga
 /// electromagnetic runs) delta Apar. CoupledXY probes this operator on rebuild.
 struct Vorticity::N0Solver::System {
 #if !BOUT_USE_METRIC_3D
-  const bool electromagnetic;
+  const bool electromagnetic, split_n0;
   bool viscous{false};
   BoutReal last_time{BoutNaN}, configured_gamma{BoutNaN};
   int age{0};
@@ -182,29 +182,43 @@ struct Vorticity::N0Solver::System {
   const Coordinates& c;
   const Field2D sqrtB, polarCoef;
   Field2D radialSecond, radialFirst, polarDrift;
-  BoutReal phiInner, phiOuter, aparInner{-1.}, beta{0.}, current{};
+  BoutReal phiInner{}, phiOuter{-1.}, phiTarget{}, aparInner{-1.}, beta{0.}, current{};
   Field2D density, w_factor, ions, sheath, damp, mass, gradScale, aparDrive,
       currentResponse;
   ParallelFlux viscosity, dissipation;
 
   System(const Vorticity& v, bool em)
-      : electromagnetic(em), solver(*v.n0_solver->solver), c(*v.Vort.getCoordinates()),
-        sqrtB(sqrt(c.Bxy())), polarCoef(v.average_atomic_mass / v.Bsq),
-        phiInner(radialGuardSign(v.phiSolver->getInnerBoundaryFlags())),
-        phiOuter(radialGuardSign(v.phiSolver->getOuterBoundaryFlags())) {
-    if ((v.phiSolver->getGlobalFlags() & INVERT_BOTH_BNDRY_ONE) && mesh->xstart > 1) {
-      throw BoutException("precondition_n0: unsupported laplacian global flags");
+      : electromagnetic(em), split_n0(v.split_n0), solver(*v.n0_solver->solver),
+        c(*v.Vort.getCoordinates()), sqrtB(sqrt(c.Bxy())),
+        polarCoef(v.average_atomic_mass / v.Bsq) {
+    if (split_n0) {
+      // Read laplacexy options. Note that it is expected that include_y_derivs=true 
+      // and y_bndry=neumann or dirichlet
+      const auto& xy = Options::root()["laplacexy"];
+      const auto y_boundary = xy["y_bndry"].as<std::string>();
+      const auto inner =
+          mesh->periodicY(mesh->xstart) ? "core_bndry_dirichlet" : "pf_bndry_dirichlet";
+      phiInner = xy[inner].as<bool>() ? -1. : 1.;
+      phiTarget = y_boundary == "dirichlet" ? -1. : 1.;
+    } else {
+      phiInner = radialGuardSign(v.phiSolver->getInnerBoundaryFlags());
+      phiOuter = radialGuardSign(v.phiSolver->getOuterBoundaryFlags());
+      if ((v.phiSolver->getGlobalFlags() & INVERT_BOTH_BNDRY_ONE) && mesh->xstart > 1) {
+        throw BoutException("precondition_n0: unsupported laplacian global flags");
+      }
+      polarDrift = c.g11() * DDX(polarCoef, CELL_CENTRE, "C2");
     }
-    auto& laplaceOptions = v.n0_solver->options["laplacian"];
-    const bool allTerms = laplaceOptions["all_terms"].withDefault(true);
-    const bool nonuniform = laplaceOptions["nonuniform"].withDefault(c.non_uniform());
-    // Match the radial cyclic solver, including its correction for variable dx.
-    radialSecond = c.g11() / SQ(c.dx());
-    radialFirst = allTerms ? c.G1() : Field2D{0.};
-    if (nonuniform) {
-      radialFirst -= c.g11() * DDX(c.dx(), CELL_CENTRE, "C2") / c.dx();
+    if (!split_n0 || electromagnetic) {
+      auto& laplaceOptions = v.n0_solver->options["laplacian"];
+      const bool allTerms = laplaceOptions["all_terms"].withDefault(true);
+      const bool nonuniform = laplaceOptions["nonuniform"].withDefault(c.non_uniform());
+      // Match the radial cyclic solver, including its correction for variable dx.
+      radialSecond = c.g11() / SQ(c.dx());
+      radialFirst = allTerms ? c.G1() : Field2D{0.};
+      if (nonuniform) {
+        radialFirst -= c.g11() * DDX(c.dx(), CELL_CENTRE, "C2") / c.dx();
+      }
     }
-    polarDrift = c.g11() * DDX(polarCoef, CELL_CENTRE, "C2");
 
     if (electromagnetic) {
       auto& options = Options::root()["electromagnetic"];
@@ -229,7 +243,13 @@ struct Vorticity::N0Solver::System {
            + radialFirst * DDX(f, CELL_CENTRE, "C2");
   }
 
-  Field2D polarisation(const Field2D& phi) const {
+  Field2D polarisation(Field2D& phi) const {
+    radialGuards(phi, phiInner, phiOuter);
+    if (split_n0) {
+      atTargets(
+          [&](int x, int y, int side) { phi(x, y + side) = phiTarget * phi(x, y); });
+      return Laplace_perpXY(polarCoef, phi);
+    }
     return polarCoef * radial(phi) + polarDrift * DDX(phi, CELL_CENTRE, "C2");
   }
 
@@ -294,9 +314,11 @@ struct Vorticity::N0Solver::System {
     });
   }
 
-  Field2D potentialBlock(const Field2D& phi) const {
-    Field2D result = -damp * polarisation(phi);
-    BOUT_FOR(i, mesh->getRegion2D("RGN_NOBNDRY")) { result[i] -= dissipation(phi, i); }
+  Field2D potentialBlock(const Field2D& phi, const Field2D& polarised) const {
+    Field2D result{0.};
+    BOUT_FOR(i, mesh->getRegion2D("RGN_NOBNDRY")) {
+      result[i] = -damp[i] * polarised[i] - dissipation(phi, i);
+    }
     atTargets([&](int x, int y, int side) {
       result(x, y) -= .5 * sheath(x, y) * (phi(x, y) + phi(x, y + side));
     });
@@ -312,7 +334,8 @@ struct Vorticity::N0Solver::System {
     } else {
       mesh->communicate(q, phi);
     }
-    radialGuards(phi, phiInner, phiOuter);
+    const auto polarised = polarisation(phi);
+    // Parallel gradients and sheath terms use extrapolated target values.
     extrapolatePotential(phi);
     CoupledXY::Fields result(f.size());
     result[0] = mass * q + gradScale * Grad_par(phi, CELL_CENTRE, "C2");
@@ -328,7 +351,7 @@ struct Vorticity::N0Solver::System {
       flux += gamma * ions * apar;
       result[2] = -radial(apar) + beta * ions * apar + currentResponse * q;
     }
-    result[1] = potentialBlock(phi) - currentDivergence(flux);
+    result[1] = potentialBlock(phi, polarised) - currentDivergence(flux);
     return result;
   }
 
@@ -367,7 +390,6 @@ struct Vorticity::N0Solver::System {
     }
     auto& phi = solution[1];
     mesh->communicate(phi);
-    radialGuards(phi, phiInner, phiOuter);
     const auto polarised = polarisation(phi);
     Field2D dvort{0.};
     BOUT_FOR(i, mesh->getRegion2D("RGN_NOBNDRY")) { dvort[i] = polarised[i]; }
