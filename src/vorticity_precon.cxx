@@ -14,6 +14,7 @@
 
 using bout::globals::mesh;
 
+/// Read the preconditioner options and create the coupled n=0 solver.
 Vorticity::N0Solver::N0Solver(Options& options) : options(options) {
 #if BOUT_USE_METRIC_3D
   throw BoutException("precondition_n0 requires two-dimensional metric coefficients");
@@ -41,6 +42,7 @@ Vorticity::N0Solver::N0Solver(Options& options) : options(options) {
   solver = CoupledXY::create(mesh, &n0_solver_block, "vorticity_n0_");
 }
 
+/// Share the residual and coefficients from the preceding electron momentum component.
 void Vorticity::bindPreconMomentum(
     const std::vector<std::unique_ptr<Component>>& components) {
   if (!n0_solver) {
@@ -60,6 +62,7 @@ void Vorticity::bindPreconMomentum(
 
 #if !BOUT_USE_METRIC_3D
 namespace {
+/// Visit each cell bordering a target with its outward Y direction (-1 or +1).
 template <typename F>
 void atTargets(F func) {
   for (int side : {-1, 1}) {
@@ -72,6 +75,7 @@ void atTargets(F func) {
   }
 }
 
+/// Return the radial guard multiplier (+1 for Neumann, -1 for Dirichlet).
 BoutReal radialGuardSign(int flags) {
   constexpr int unsupported =
       INVERT_DC_GRADPAR | INVERT_DC_GRADPARINV | INVERT_DC_LAP | INVERT_IN_CYLINDER;
@@ -82,6 +86,7 @@ BoutReal radialGuardSign(int flags) {
   return (flags & INVERT_DC_GRAD) ? 1.0 : -1.0;
 }
 
+/// Fill the first guard cell at each physical radial boundary.
 void radialGuards(Field2D& f, BoutReal inner, BoutReal outer) {
   if (mesh->periodicX) {
     return;
@@ -96,30 +101,32 @@ void radialGuards(Field2D& f, BoutReal inner, BoutReal outer) {
   }
 }
 
+/// Extrapolate phi linearly into the target guards for parallel and sheath terms.
 void extrapolatePotential(Field2D& phi) {
   atTargets([&](int x, int y, int side) {
     phi(x, y + side) = 2. * phi(x, y) - phi(x, y - side);
   });
 }
 
+/// Take the parallel divergence with zero current flux at the target faces.
 Field2D currentDivergence(Field2D flux) {
   flux.allocate();
   atTargets([&](int x, int y, int side) { flux(x, y + side) = -flux(x, y); });
   return Div_par(flux, CELL_CENTRE, "C2");
 }
 
-// Each pair of coefficients multiplies the difference across a parallel face.
-// Physical targets have zero flux. Sheath terms enter the equations separately.
+// Struct for parallel fluxes with no target flux (sheath terms enter separately)
 struct ParallelFlux {
   Field2D lower{0.}, upper{0.};
 
+  /// Sum the weighted differences across the two parallel faces of cell i.
   BoutReal operator()(const Field2D& f, Ind2D i) const {
     return lower[i] * (f[i.ym()] - f[i]) + upper[i] * (f[i.yp()] - f[i]);
   }
 };
 
-/// Other species retain their canonical momentum, so dJ_parallel/dA = -sum Z^2 N / AA.
-Field2D otherSpeciesCurrent(const Options& species) {
+/// Return -dJ_parallel/dApar for non-electron species at fixed canonical momentum.
+Field2D otherSpeciesCurrentResponse(const Options& species) {
   Field2D coefficient{0.0};
   for (const auto& [name, ion] : species.getChildren()) {
     if (name != "e" && ion.isSet("charge") && ion.isSet("momentum")) {
@@ -134,6 +141,7 @@ Field2D otherSpeciesCurrent(const Options& species) {
   return coefficient;
 }
 
+/// Linearise the sheath current and dissipation with respect to target potential.
 Field2D sheathResponse(const Options& state, const Options& species, BoutReal gamma,
                        bool current, bool dissipation) {
   Field2D response{0.0};
@@ -169,8 +177,9 @@ Field2D sheathResponse(const Options& state, const Options& species, BoutReal ga
 } // namespace
 #endif
 
-/// The n=0 equations act on scaled electron momentum q, delta phi, and (for
-/// electromagnetic runs) delta Apar. CoupledXY probes this operator on rebuild.
+/// Define the vorticity preconditioner system (i.e. all relevant fields and methods)
+/// The reduced equation set solved by this preconditioner act on scaled electron momentum q,
+/// delta phi, and (for electromagnetic runs) delta Apar
 struct Vorticity::N0Solver::System {
 #if !BOUT_USE_METRIC_3D
   const bool electromagnetic, split_n0;
@@ -183,17 +192,20 @@ struct Vorticity::N0Solver::System {
   const Field2D sqrtB, polarCoef;
   Field2D radialSecond, radialFirst, polarDrift;
   BoutReal phiInner{}, phiOuter{-1.}, phiTarget{}, aparInner{-1.}, beta{0.}, current{};
-  Field2D density, w_factor, ions, sheath, damp, mass, gradScale, aparDrive,
-      currentResponse;
+  Field2D density, w_factor, ions_current_response, sheath, damp, mass, apar_drive,
+      current_response;
   ParallelFlux viscosity, dissipation;
 
+  /// Cache the geometry and boundary conditions for this system.
   System(const Vorticity& v, bool em)
       : electromagnetic(em), split_n0(v.split_n0), solver(*v.n0_solver->solver),
         c(*v.Vort.getCoordinates()), sqrtB(sqrt(c.Bxy())),
         polarCoef(v.average_atomic_mass / v.Bsq) {
     if (split_n0) {
-      // Read laplacexy options. Note that it is expected that include_y_derivs=true
-      // and y_bndry=neumann or dirichlet
+      // With split_n0 a different definition of axisymmetric vorticity is used, with
+      // boundary condition options specified in [laplaxy] part of the input file.
+      // Read laplacexy options (note that include_y_derivs=true and y_bndry=neumann or
+      // dirichlet is expected)
       const auto& xy = Options::root()["laplacexy"];
       const auto y_boundary = xy["y_bndry"].as<std::string>();
       const auto inner =
@@ -220,6 +232,7 @@ struct Vorticity::N0Solver::System {
       }
     }
 
+    // Read options for Apar boundary conditions if evolving
     if (electromagnetic) {
       auto& options = Options::root()["electromagnetic"];
       if (options["const_gradient"].withDefault(false)
@@ -237,12 +250,14 @@ struct Vorticity::N0Solver::System {
     }
   }
 
+  /// Apply the radial part of the perpendicular Laplacian.
   Field2D radial(const Field2D& f) const {
     return radialSecond
                * bout::derivatives::index::D2DX2(f, CELL_CENTRE, "C2", "RGN_NOBNDRY")
            + radialFirst * DDX(f, CELL_CENTRE, "C2");
   }
 
+  /// Map a potential perturbation to vorticity with the split or radial operator.
   Field2D polarisation(Field2D& phi) const {
     radialGuards(phi, phiInner, phiOuter);
     if (split_n0) {
@@ -253,6 +268,7 @@ struct Vorticity::N0Solver::System {
     return polarCoef * radial(phi) + polarDrift * DDX(phi, CELL_CENTRE, "C2");
   }
 
+  /// Update coefficients from the plasma state and assemble the matrix for this gamma.
   void configure(const Vorticity& v, const Options& state, BoutReal gamma, BoutReal Z,
                  BoutReal AA) {
     const auto& config = *v.n0_solver;
@@ -261,7 +277,6 @@ struct Vorticity::N0Solver::System {
     density = DC(get<Field3D>(species["density"]));
     w_factor = viscous ? Field2D{electron.mass * sqrtB} : sqrtB;
     mesh->communicate(w_factor);
-    gradScale = -density / sqrtB;
     current = SQ(gamma * Z) / AA;
     sheath =
         sheathResponse(state, species, gamma, config.sheath, v.phi_sheath_dissipation);
@@ -305,15 +320,16 @@ struct Vorticity::N0Solver::System {
       }
     }
     if (electromagnetic) {
-      ions = otherSpeciesCurrent(state["species"]);
-      aparDrive = gradScale / gamma;
-      currentResponse = beta * gamma * (SQ(Z) / AA) * w_factor;
+      ions_current_response = otherSpeciesCurrentResponse(state["species"]);
+      apar_drive = (-density / sqrtB) / gamma;
+      current_response = beta * gamma * (SQ(Z) / AA) * w_factor;
     }
     solver.setOperator(electromagnetic ? 3 : 2, [this, gamma](CoupledXY::Fields& fields) {
       return apply(fields, gamma);
     });
   }
 
+  /// Combine polarisation, parallel dissipation and sheath response.
   Field2D potentialBlock(const Field2D& phi, const Field2D& polarised) const {
     Field2D result{0.};
     BOUT_FOR(i, mesh->getRegion2D("RGN_NOBNDRY")) {
@@ -325,6 +341,7 @@ struct Vorticity::N0Solver::System {
     return result;
   }
 
+  /// Evaluate the momentum, potential and optional Ampère rows on trial fields.
   CoupledXY::Fields apply(CoupledXY::Fields& f, BoutReal gamma) const {
     Timer timer("vorticity_n0_apply");
     auto& q = f[0];
@@ -338,7 +355,7 @@ struct Vorticity::N0Solver::System {
     // Parallel gradients and sheath terms use extrapolated target values.
     extrapolatePotential(phi);
     CoupledXY::Fields result(f.size());
-    result[0] = mass * q + gradScale * Grad_par(phi, CELL_CENTRE, "C2");
+    result[0] = mass * q + (-density / sqrtB) * Grad_par(phi, CELL_CENTRE, "C2");
     if (viscous) {
       BOUT_FOR(i, mesh->getRegion2D("RGN_NOBNDRY")) { result[0][i] += viscosity(q, i); }
     }
@@ -347,14 +364,16 @@ struct Vorticity::N0Solver::System {
     if (electromagnetic) {
       auto& apar = f[2];
       radialGuards(apar, aparInner, -1.);
-      result[0] += aparDrive * apar;
-      flux += gamma * ions * apar;
-      result[2] = -radial(apar) + beta * ions * apar + currentResponse * q;
+      result[0] += apar_drive * apar;
+      flux += gamma * ions_current_response * apar;
+      result[2] =
+          -radial(apar) + beta * ions_current_response * apar + current_response * q;
     }
     result[1] = potentialBlock(phi, polarised) - currentDivergence(flux);
     return result;
   }
 
+  /// Solve the preconditioner equation set and write the solutions back to the residual fields
   void solve(Field3D& dVort, Field3D* dNV, BoutReal gamma, BoutReal Z, BoutReal AA,
              bool check) {
     Timer timer("vorticity_n0_solve");
@@ -398,8 +417,10 @@ struct Vorticity::N0Solver::System {
 #endif
 };
 
+// Define the destructor here so the owned System is a complete type.
 Vorticity::N0Solver::~N0Solver() = default;
 
+/// Rebuild the coupled matrix when needed, then precondition the current residuals
 void Vorticity::precon([[maybe_unused]] const Options& state,
                        [[maybe_unused]] BoutReal gamma) {
 #if !BOUT_USE_METRIC_3D
