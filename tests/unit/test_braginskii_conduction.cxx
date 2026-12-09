@@ -1,5 +1,7 @@
+#include <cmath>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <bout/bout_types.hxx>
 #include <bout/region.hxx>
@@ -63,15 +65,36 @@ public:
     return result;
   }
 
-  BraginskiiConduction makeComponent(BoutReal kappa, std::string mode = "braginskii") {
-    Options opts = options.copy();
-    opts["he+"]["kappa_coefficient"] = kappa;
-    opts["he+"]["conduction_collisions_mode"] = std::move(mode);
-    return BraginskiiConduction("he+", opts, nullptr);
+  BraginskiiConduction makeComponent(BoutReal kappa, std::string mode = "braginskii",
+                                     const std::string& species = "he+",
+                                     BoutReal kappa_timescale_limit = -1.,
+                                     bool timescale_limit_closed_only = true) {
+    Options opts;
+    opts["units"] = options["units"].copy();
+    auto& species_options = opts[species];
+    species_options = options["he+"].copy();
+    species_options["kappa_coefficient"] = kappa;
+    species_options["conduction_collisions_mode"] = std::move(mode);
+    species_options["kappa_timescale_limit"] = kappa_timescale_limit;
+    species_options["timescale_limit_closed_only"] = timescale_limit_closed_only;
+    return BraginskiiConduction(species, opts, nullptr);
   }
 
-  Field3D getDeriv(const Options& state) {
-    return state["species"]["he+"]["energy_source"];
+  // Helper to make state for the conduction timescale limiter
+  Options makeStateTimescaleLimiter(BoutReal density = 1.) {
+    Options state;
+    state["fastest_wave"] = state_base["fastest_wave"].copy();
+    state["species"]["h+"] = state_base["species"]["he+"].copy();
+    state["species"]["h+"]["charge"] = 1;
+    state["species"]["h+"]["density"].force(density);
+    state["species"]["h+"]["collision_frequencies"]["h+_h+_coll"] = 1.;
+    state["species"]["h+"]["collision_frequency"] = 1.;
+    state["species"]["h+"]["temperature"] = temp1;
+    return state;
+  }
+
+  Field3D getDeriv(const Options& state, const std::string& species = "he+") {
+    return state["species"][species]["energy_source"];
   }
 };
 
@@ -186,6 +209,100 @@ TEST_F(BraginskiiConductionTest, ConductionCollisionsMode) {
   BOUT_FOR_SERIAL(i, conduction_brag.getRegion("RGN_NOBNDRY")) {
     EXPECT_NE(conduction_brag[i], 0.);
     EXPECT_DOUBLE_EQ(conduction_brag[i], 2 * conduction_multi[i]);
+  }
+}
+
+// Test timescale limiter. Fake mesh is closed field lines only.
+TEST_F(BraginskiiConductionTest, KappaTimescaleLimitFormula) {
+  // The density enters only the limiter, so varying it tests the limiter alone
+  for (const auto& [tau_limit, density] :
+       std::vector<std::pair<BoutReal, BoutReal>>{{1., 1.}, {2., 1.}, {1., 2.}}) {
+    BraginskiiConduction component =
+        this->makeComponent(1., "braginskii", "h+", tau_limit);
+    Options state = this->makeStateTimescaleLimiter(density);
+
+    component.declareAllSpecies({"h+"});
+    component.transform(state);
+    Options outputs = this->output_base.copy();
+    component.outputVars(outputs);
+
+    ASSERT_TRUE(outputs.isSet("kappa_par_h+_timelim_max"));
+    ASSERT_TRUE(outputs.isSet("kappa_par_h+_unlimited"));
+
+    // kappa_par / kappa_par_unlimited = 1 / (1 + kappa_par_unlimited / kappa_par_max)
+    //                                 = 1 / (1 + 0.5 / (n / tau_limit))
+    //                                 = 1 / (1 + 0.5 * tau_limit / n)
+    const BoutReal limit_factor = 1. / (1. + 0.5 * tau_limit / density);
+    Field3D kappa_par_max = outputs["kappa_par_h+_timelim_max"];
+    Field3D kappa_par_unlimited = outputs["kappa_par_h+_unlimited"];
+    Field3D kappa_par = state["species"]["h+"]["kappa_par"];
+    BOUT_FOR_SERIAL(i, kappa_par.getRegion("RGN_NOBNDRY")) {
+      // kappa_par_max = n * dl^2 / tau_limit
+      //               = n * (dy * sqrt(g_22))^2 / tau_limit
+      //               = n * (1 * sqrt(1))^2 / tau_limit
+      //               = n / tau_limit
+      EXPECT_DOUBLE_EQ(kappa_par_max[i], density / tau_limit);
+      // kappa_par_unlimited = kappa_coefficient * P * (1 / nu) / AA
+      //                     = 1 * 1 * (1 / 1) / 2
+      //                     = 0.5
+      EXPECT_DOUBLE_EQ(kappa_par_unlimited[i], 0.5);
+      // kappa_par = kappa_par_unlimited / (1 + kappa_par_unlimited / kappa_par_max)
+      //           = 0.5 / (1 + 0.5 / (n / tau_limit))
+      //           = 0.5 * limit_factor
+      EXPECT_DOUBLE_EQ(kappa_par[i], 0.5 * limit_factor);
+      // Harmonic combination: 1 / kappa_par = 1 / kappa_par_unlimited + 1 / kappa_par_max
+      EXPECT_DOUBLE_EQ(kappa_par[i], kappa_par_unlimited[i] * kappa_par_max[i]
+                                         / (kappa_par_unlimited[i] + kappa_par_max[i]));
+    }
+  }
+}
+
+// Test that timescale limiter is inactive on open field lines by default,
+// and active there when timescale_limit_closed_only is false
+TEST_F(BraginskiiConductionTest, KappaTimescaleLimitOpenFieldLines) {
+  static_cast<FakeMesh*>(mesh)->ix_separatrix = 0; // Open field lines
+
+  // No timescale limiter
+  BraginskiiConduction component_off = this->makeComponent(1., "braginskii", "h+");
+  // Timescale limiter with tau_limit = 1, on closed field lines only
+  BraginskiiConduction component_limit = this->makeComponent(1., "braginskii", "h+", 1.);
+  // Timescale limiter with tau_limit = 1, on all field lines
+  BraginskiiConduction component_all =
+      this->makeComponent(1., "braginskii", "h+", 1., false);
+
+  Options state_off = this->makeStateTimescaleLimiter();
+  Options state_limit = this->makeStateTimescaleLimiter();
+  Options state_all = this->makeStateTimescaleLimiter();
+
+  component_off.declareAllSpecies({"h+"});
+  component_off.transform(state_off);
+  component_limit.declareAllSpecies({"h+"});
+  component_limit.transform(state_limit);
+  component_all.declareAllSpecies({"h+"});
+  component_all.transform(state_all);
+  Options outputs = this->output_base.copy();
+  component_limit.outputVars(outputs);
+  Options outputs_all = this->output_base.copy();
+  component_all.outputVars(outputs_all);
+
+  Field3D kappa_par_max = outputs["kappa_par_h+_timelim_max"];
+  Field3D kappa_par_unlimited = outputs["kappa_par_h+_unlimited"];
+  Field3D kappa_par = state_limit["species"]["h+"]["kappa_par"];
+  Field3D conduction_off = this->getDeriv(state_off, "h+");
+  Field3D conduction_limit = this->getDeriv(state_limit, "h+");
+  Field3D kappa_par_max_all = outputs_all["kappa_par_h+_timelim_max"];
+  Field3D kappa_par_unlimited_all = outputs_all["kappa_par_h+_unlimited"];
+  Field3D kappa_par_all = state_all["species"]["h+"]["kappa_par"];
+  BOUT_FOR_SERIAL(i, kappa_par.getRegion("RGN_NOBNDRY")) {
+    EXPECT_TRUE(std::isnan(kappa_par_max[i]));
+    EXPECT_DOUBLE_EQ(kappa_par[i], kappa_par_unlimited[i]);
+    EXPECT_NE(conduction_off[i], 0.);
+    EXPECT_DOUBLE_EQ(conduction_limit[i], conduction_off[i]);
+    // Harmonic combination: 1 / kappa_par = 1 / kappa_par_unlimited + 1 / kappa_par_max
+    EXPECT_FALSE(std::isnan(kappa_par_max_all[i]));
+    EXPECT_DOUBLE_EQ(kappa_par_all[i],
+                     kappa_par_unlimited_all[i] * kappa_par_max_all[i]
+                         / (kappa_par_unlimited_all[i] + kappa_par_max_all[i]));
   }
 }
 

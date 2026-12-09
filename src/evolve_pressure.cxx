@@ -285,7 +285,7 @@ void EvolvePressure::finally(const Options& state) {
     const Field3D V = get<Field3D>(species["velocity"]);
 
     // Typical wave speed used for numerical diffusion
-    Field3D fastest_wave;
+    Field3DParallel fastest_wave;
     if (state.isSet("fastest_wave")) {
       fastest_wave = get<Field3D>(state["fastest_wave"]);
     } else {
@@ -327,9 +327,12 @@ void EvolvePressure::finally(const Options& state) {
       // Viscous heating coming from numerical viscosity from the Lax flux
       const Field3D Nlim = softFloor(N, density_floor);
       const BoutReal AA = get<BoutReal>(species["AA"]); // Atomic mass
+      // Same limiter as Div_par_fvv in evolve_momentum and Div_par_mod in the density
+      // equation, so the heating is computed from the fluxes those equations used
       Sp_nvh = (2. / 3) * AA
-               * FV::Div_par_fvv_heating(Nlim, V, fastest_wave, flow_ylow_viscous_heating,
-                                         fix_momentum_boundary_flux);
+               * FV::Div_par_fvv_heating<hermes::Limiter>(
+                   Nlim, V, fastest_wave, flow_ylow_viscous_heating,
+                   fix_momentum_boundary_flux);
       flow_ylow_viscous_heating *= AA;
       flow_ylow += flow_ylow_viscous_heating;
       if (numerical_viscous_heating) {
@@ -567,9 +570,9 @@ void EvolvePressure::outputVars(Options& state) {
 
     if (numerical_viscous_heating) {
       set_with_attrs(
-          state[std::string("E") + name + std::string("_nvh")], Sp_nvh * 3 / .2,
+          state[std::string("E") + name + std::string("_nvh")], 1.5 * Sp_nvh,
           {{"time_dimension", "t"},
-           {"units", "W"},
+           {"units", "W m^-3"},
            {"conversion", Pnorm * Omega_ci},
            {"standard_name", "energy source"},
            {"long_name", name + " energy source from numerical viscous heating"},

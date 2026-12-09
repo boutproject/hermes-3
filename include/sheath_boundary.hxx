@@ -46,6 +46,11 @@ struct SheathBoundary : public NamedComponent<SheathBoundary> {
   /// If ion-induced SEE is disabled (`ion_ee_gamma_max < 0`) then returns 0.
   BoutReal ionSecondaryElectronEmissionGamma(BoutReal ion_energy) const;
 
+  /// Ion velocity at the lower (negative, into the sheath) and upper (positive) sheath
+  /// entrance from the sound speed C_i and the end-cell velocity V
+  BoutReal lowerSheathVelocity(BoutReal C_i, BoutReal V) const;
+  BoutReal upperSheathVelocity(BoutReal C_i, BoutReal V) const;
+
   static constexpr auto type = "sheath_boundary";
 
 private:
@@ -55,7 +60,8 @@ private:
   bool lower_y; // Boundary on lower y?
   bool upper_y; // Boundary on upper y?
 
-  bool always_set_phi; ///< Set phi field?
+  bool always_set_phi;     ///< Set phi field?
+  BoutReal bohm_smoothing; ///< Width of the smooth Bohm condition as fraction of C_i
 
   Field3D wall_potential; ///< Voltage at the wall. Normalised units.
 
@@ -104,6 +110,10 @@ private:
   ///     - velocity     Sets boundary
   ///     - momentum     Sets boundary
   ///     - energy_source
+  ///     - sheath_velocity_closure  Only if bohm_smoothing > 0. Field-aligned
+  ///                                d(guard velocity) / d(end-cell velocity) in the
+  ///                                target guard cells, used by the viscosity
+  ///                                preconditioner in evolve_momentum
   /// - fields
   ///   - phi   Sets boundary
   ///
