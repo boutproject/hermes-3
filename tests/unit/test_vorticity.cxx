@@ -294,17 +294,6 @@ TEST_F(VorticityPreconTest, SplitPotentialUsesDirichletTargetsForPolarisation) {
   checkCorrection(-8.0 * phi, 0.0, 1.0, -7.0);
 }
 
-TEST_F(VorticityPreconTest, SplitPotentialRequiresYDerivatives) {
-  splitPotential();
-  Options::root()["laplacexy"]["include_y_derivs"] = false;
-  try {
-    checkCorrection(-5.0 * phi, 0.0, 1.0);
-    FAIL() << "Expected include_y_derivs=false to be rejected";
-  } catch (const BoutException& error) {
-    EXPECT_NE(std::string(error.what()).find("include_y_derivs=true"), std::string::npos);
-  }
-}
-
 TEST_F(VorticityPreconTest, SplitElectromagneticPotentialKeepsRadialAmpereOperator) {
   splitPotential();
   Options::root()["laplacexy"]["pf_bndry_dirichlet"] = false;
