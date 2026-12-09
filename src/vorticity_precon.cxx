@@ -192,7 +192,7 @@ struct Vorticity::N0Solver::System {
         c(*v.Vort.getCoordinates()), sqrtB(sqrt(c.Bxy())),
         polarCoef(v.average_atomic_mass / v.Bsq) {
     if (split_n0) {
-      // Read laplacexy options. Note that it is expected that include_y_derivs=true 
+      // Read laplacexy options. Note that it is expected that include_y_derivs=true
       // and y_bndry=neumann or dirichlet
       const auto& xy = Options::root()["laplacexy"];
       const auto y_boundary = xy["y_bndry"].as<std::string>();
