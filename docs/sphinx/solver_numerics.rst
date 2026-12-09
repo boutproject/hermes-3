@@ -161,7 +161,7 @@ For a single ion species, and with no viscosity, the system solved is
 
    \begin{bmatrix}
    1 & -\frac{\bar{n}}{\sqrt{B}} \nabla_\parallel & -\frac{\bar{n}}{\gamma \sqrt{B}} \\
-   -\frac{\gamma^2}{A_e} \nabla \cdot \left(\sqrt{B} \mathbf{b} \cdot \right) & K & -\gamma \nabla \cdot \left( \frac{\bar{n}}{A_i} \right) \\
+   -\frac{\gamma^2}{A_e} \nabla \cdot \left(\sqrt{B} \mathbf{b} \cdot \right) & K & -\gamma \nabla \cdot \left( \frac{\bar{n}}{A_i} \mathbf{b} \cdot \right) \\
    \frac{\beta\gamma\sqrt{B}}{A_e} & 0 & -\frac{\partial}{\partial r} + \beta \frac{\bar{n}}{A_i}
    \end{bmatrix} 
    \begin{bmatrix}
