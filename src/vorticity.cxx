@@ -181,10 +181,6 @@ Vorticity::Vorticity(std::string name, Options& alloptions, Solver* solver)
           .doc("Precondition axisymmetric vorticity and parallel momentum")
           .withDefault(false)) {
 
-    // TODO: Fix this
-    if (split_n0) {
-      throw BoutException("precondition_n0=true requires split_n0=false");
-    }
     n0_solver.emplace(options);
   }
 
