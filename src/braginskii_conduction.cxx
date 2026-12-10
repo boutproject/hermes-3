@@ -350,8 +350,9 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
     // calculated in the domain), so take the guard cells from the neighbouring
     // processors rather than from nu.
 
-    kappa_par.applyBoundary("neumann");
     if (mesh->isFci()) {
+      kappa_par.applyBoundary("neumann");
+
       // Guard cells of kappa (x and y), but no FCI interpolation of kappa itself
       mesh->communicate_no_slices(kappa_par);
 
