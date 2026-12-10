@@ -15,6 +15,13 @@ inline BoutReal floor(BoutReal value, BoutReal min) { return std::max(value, min
 /// Note: This function cannot be used with min = 0!
 inline BoutReal softFloor(BoutReal value, BoutReal min) {
   value = std::max(value, 0.0);
+  // With r = value / min, min * exp(-r) is below half an ulp of value once
+  // r * exp(r) > 2^54 (r > 33.91), so the result is exactly value. Returning early
+  // for r > 40 avoids exp calls with large negative arguments, which are slow when
+  // the result is subnormal or underflows to zero.
+  if (min > 0.0 && value > 40.0 * min) {
+    return value;
+  }
   return value + min * exp(-value / min);
 }
 
