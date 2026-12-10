@@ -332,11 +332,14 @@ void EvolvePressure::finally(const Options& state) {
 
     if (numerical_viscous_heating || diagnose || (name == "e" && !P.isFci())) {
       // Viscous heating coming from numerical viscosity from the Lax flux
-      const Field3D Nlim = softFloor(N, density_floor);
+      const Field3DParallel Nlim = softFloor(N, density_floor);
       const BoutReal AA = get<BoutReal>(species["AA"]); // Atomic mass
+      // Same limiter as Div_par_fvv in evolve_momentum and Div_par_mod in the density
+      // equation, so the heating is computed from the fluxes those equations used
       Sp_nvh = (2. / 3) * AA
-               * FV::Div_par_fvv_heating(Nlim, V, fastest_wave, flow_ylow_viscous_heating,
-                                         fix_momentum_boundary_flux);
+               * FV::Div_par_fvv_heating<hermes::Limiter>(Nlim, V, fastest_wave,
+                                                          flow_ylow_viscous_heating,
+                                                          fix_momentum_boundary_flux);
       if (diagnose) {
         balance.set(quantity, "numerical_heat_available", 1.5 * Sp_nvh);
       }
@@ -376,7 +379,7 @@ void EvolvePressure::finally(const Options& state) {
   }
 
   if (low_p_diffuse_perp) {
-    const Field3D Plim = softFloor(P, 1e-3 * pressure_floor);
+    const Field3DParallel Plim = softFloor(P, 1e-3 * pressure_floor);
     ddt(P) += Div_Perp_Lap_FV_Index(pressure_floor / Plim, P);
   }
 

@@ -1419,6 +1419,81 @@ Example: To add He+ ionisation: :code:`he+ + e -> he+2 + 2e` one could
    Amjuel data is not available for this reaction, which is why He+ ionisation hasn't already been
    added.
 
+.. _sec-fci:
+
+Flux Coordinate Independent approach (Fci)
+--------------
+
+This section concerns the implementation details of Fci.
+
+.. _subsec-fci-slices:
+
+Parallel slices
+~~~~~~~~~~~~~~~
+
+Parallel slices is the data structure in which a cell stores values of fields that are not located in the center of the cell, but the
+values that are obtained when one traces the center of the cell along the magnetic field to a different cross section. There are two direction to move,
+the forwards and backwards direction along the field line. The tracing is done in Zoidberg, which supplies the information where the field line intersects
+the different cross sections. The values of field A along the field line can be accessed using
+
+.. code-block:: ini
+
+   BOUT_FOR(i, A.getRegion("RGN_NOBNDRY")) {
+      const auto iyp = i.yp();
+      const auto iym = i.ym();
+      BoutReal value_at_next_cross_section = A.yup()[iyp];
+      BoutReal value_at_previous_cross_section = A.ydown()[iym];
+   }
+
+The slices are required to calculate e.g. parallel derivatives. This makes implementations that use e.g.
+
+.. code-block:: ini
+
+   A.clearParallelSlices();
+
+dangerous when not properly guarded when run with Fci. This will most likely throw an error that indicates, that parallel slices are missing in
+a parallel derivative. Parallel slices are not by default calculated or interpolated. This can be done in two ways. The first one is via using
+
+.. code-block:: ini
+
+   mesh->communicate(A);
+
+The communication call also sets the parallel slices via interpolation. This make the order important. Because the interpolation also takes into account
+guard cells, the perpendicular boundary conditions have to be set before interpolation.
+
+The second way to set parallel slices is by using the Field3DParallel class, which would look like
+
+.. code-block:: ini
+
+   Field3DParallel A = B * C;
+
+When B and C have parallel slices, the parallel slices of A will contain the proper product of the slices of B and C.
+
+.. _subsec-fci-domain-grids:
+
+Domain and grids
+~~~~~~~~~~~~~~~~
+
+The domain in Fci is most easily visualized as a toroidal arrangement of 2D grids that are coupled along the magnetic field via parallel slices. Each 2D grids spans the plasma poloidally in the x-z direction. x is the approximate radial direction and the z direction is going around the cross section poloidally. The y direction is designating the toroidal location of the 2D grid.
+
+This makes Fci domains structually incompatible with many field-aligned methods, such as FFTs or toroidal averages. These assumptions can be found throughout the code, and we strongly advise to raise errors by using ``ASSERT1(!mesh->isFci())``. We greatly appreciate any effort in doing this, as this will simplify the effort to port any implementation to become Fci-compatible! :)
+
+.. _subsec-fci-boundary-conditions:
+
+Boundary conditions
+~~~~~~~~~~~~~~~
+
+Considering that the information about values along the field line are stored in the parallel slices and not y-guards, boundary conditions have to
+be set in a different way compared to the field-aligned way. There is extensive documentation about the different boundary iterators in the
+`BOUT++ documentation <https://bout-dev.readthedocs.io/en/latest/user_docs/boundary_options.html#y-boundaries>`_. The Fci branch is guarded against
+the field-aligned iterator by throwing an error. Albeit not yet consistently implemented, the Fci-handling of boundary conditions is envisioned to
+handle both field-aligned and Fci boundaries.
+
+.. _subsec-fci-operators:
+
+Operators
+~~~~~~~~~~~~~~
+
 .. _sec-tests:
 
 Tests

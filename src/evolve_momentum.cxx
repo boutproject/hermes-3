@@ -170,13 +170,14 @@ void EvolveMomentum::finally(const Options& state) {
 
       const Field3D phi = get<Field3D>(state["fields"]["phi"]);
 
-      ddt(NV) = -Div_n_bxGrad_f_B_XPPM(NV, phi, bndry_flux, poloidal_flows,
-                                       true); // ExB drift
+      // Momentum is signed; its poloidal reconstruction must retain both signs.
+      ddt(NV) = -Div_n_bxGrad_f_B_XPPM(NV, phi, bndry_flux, poloidal_flows, false);
+
       if (diagnose) {
         momentum_diagnostics["exb"] = ddt(NV);
-      }
-      if (name == "e" && diagnose) {
-        balance.set("kinetic_e", "exb_work", V * ddt(NV));
+        if (name == "e") {
+          balance.set("kinetic_e", "exb_work", V * ddt(NV));
+        }
       }
 
       // Parallel electric field
