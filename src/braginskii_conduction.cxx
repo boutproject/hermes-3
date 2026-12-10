@@ -349,14 +349,26 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
     // frequencies are valid in the guard cells (those set by reactions are only
     // calculated in the domain), so take the guard cells from the neighbouring
     // processors rather than from nu.
-    mesh->communicate(kappa_par);
 
-    // Fci does not work with mesh->iterateBndryLowerY(), so set the boundaries differently
-    if (P.isFci()) {
+    kappa_par.applyBoundary("neumann");
+    if (mesh->isFci()) {
+      // Guard cells of kappa (x and y), but no FCI interpolation of kappa itself
+      mesh->communicate_no_slices(kappa_par);
 
-      kappa_par.applyParallelBoundary("parallel_neumann_o1");
+      // Interpolate log(kappa) onto the parallel slices: positive by construction,
+      // exact for exponential profiles (kappa ~ T^5/2), no clipping kinks.
+      constexpr BoutReal kappa_min = 1e-10; // only to keep log() defined where P = 0
+      Field3D log_kappa =
+          log(softFloor(kappa_par, kappa_min)); // guards are valid -> log valid there too
+      log_kappa.calcParallelSlices();           // the FCI interpolation, done once
+      log_kappa.applyParallelBoundary(
+          "parallel_neumann_o2"); // linear in log = exponential in kappa
 
+      kappa_par.splitParallelSlices();
+      kappa_par.yup() = exp(log_kappa.yup());
+      kappa_par.ydown() = exp(log_kappa.ydown());
     } else {
+      mesh->communicate(kappa);
       for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
         for (int jz = 0; jz < mesh->LocalNz; jz++) {
           auto i = indexAt(kappa_par, r.ind, mesh->ystart, jz);

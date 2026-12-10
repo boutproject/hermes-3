@@ -174,8 +174,18 @@ void EvolveDensity::transform_impl(GuardedOptions& state) {
     // Evolving logN, but most calculations use N
     N = exp(logN);
   }
+  if (mesh->isFci()) {
+    mesh->communicate_no_slices(N);
 
-  mesh->communicate(N);
+    Field3D logN = log(softFloor(N.asField3D(), density_floor)); // e.g. 1e-8 normalised
+    logN.calcParallelSlices();
+    logN.applyParallelBoundary("parallel_neumann_o1"); // see note on the BC below
+    N.splitParallelSlices();
+    N.yup() = exp(logN.yup());
+    N.ydown() = exp(logN.ydown());
+  } else {
+    mesh->communicate(N);
+  }
 
   if (N.isFci()) {
     N.applyParallelBoundary();

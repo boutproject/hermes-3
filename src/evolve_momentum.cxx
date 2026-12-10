@@ -106,8 +106,18 @@ void EvolveMomentum::transform_impl(GuardedOptions& state) {
 
   const BoutReal AA = get<BoutReal>(species["AA"]); // Atomic mass
 
-  V = Field3DParallel(NV / (AA * Nlim));
-  V.applyBoundary();
+  if (mesh->isFci()) {
+    // FCI: interpolate V itself onto the parallel slices instead of NV_up / N_up
+    Field3D V_par = NV.asField3D() / (AA * Nlim.asField3D()); // interior values
+    V_par.copyBoundary(V); // boundary conditions of V, i.e. from [Vh+] (incl. bndry_par)
+    V_par.applyBoundary(); // x guards from the configured BCs
+    mesh->communicate(V_par);      // guards + FCI interpolation of V
+    V_par.applyParallelBoundary(); // configured bndry_par from [Vh+]
+    V = V_par;
+  } else {
+    V = Field3DParallel(NV / (AA * Nlim));
+    V.applyBoundary();
+  }
 
   if (NV.isFci()) {
     ASSERT2(V.hasParallelSlices());
