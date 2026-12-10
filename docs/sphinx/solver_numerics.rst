@@ -502,8 +502,9 @@ target threshold and, below it, is
 
 .. math::
 
-   R_0 = \frac{\max(n_{\mathrm{thresh}} - n_{\mathrm{target}}, 0)}{\tau} \\
-   \mathrm{with} \qquad n_{\mathrm{thresh}} = F~n_{\mathrm{floor}}.
+   R_0 = \frac{\max(n_{\mathrm{thresh}} - n_{\mathrm{target}}, 0)}{\tau}
+
+with :math:`n_{\mathrm{thresh}} = F~n_{\mathrm{floor}}`.
 
 :math:`\tau` and :math:`F` are set by the :code:`timescale` and :code:`floor_factor` configuration
 options, respectively. Each species density floor, :math:`n_{\mathrm{floor}}`, defaults to
@@ -512,6 +513,8 @@ options, respectively. Each species density floor, :math:`n_{\mathrm{floor}}`, d
 Setting :code:`diagnose = true` adds the target density
 source for each pseudo-reaction to the simulation output, with names such as
 :code:`Sd_low-n_recombination` and :code:`Sd+_low-n_external_src`.
+
+.. _sec-pseudo-reactions:
 
 Pseudo-reactions
 ^^^^^^^^^^^^^^^^
@@ -535,7 +538,7 @@ strings in parentheses for a simulation including :math:`H`, :math:`H^+`, :math:
   * ``Available when`` at least one pair of neutral and ion species are present in the simulation.
   * ``Triggered when`` the ion population falls below its threshold.
   * ``Disabled when`` the neutral reactant's density is below its threshold. The rate ramps up
-    smoothly to full strength between 1 and 1.1 times that threshold.
+    smoothly to full strength between 1 and 1.2 times that threshold.
 
 * **Association** (:math:`2H \to H_2`):
 
@@ -548,7 +551,7 @@ strings in parentheses for a simulation including :math:`H`, :math:`H^+`, :math:
   * Adds ions to the system (introduces a net source of nuclei and mass).
   * ``Available when`` at least one ion species is present in the simulation.
   * ``Triggered only as a last resort when`` the ion and corresponding neutral populations are simultaneously below their thresholds.
-  * Smoothly reduces to zero as the neutral density rises from 0.9 to 1 times its threshold.
+  * Smoothly reduces to zero as the neutral density rises from 0.8 to 1 times its threshold.
   * If the corresponding neutral species is not present, the external source is triggered solely by ion deficit.
   * Adds momentum and thermal energy at the local ion velocity and temperature. These terms can be disabled with :code:`external_src_mom_energy_enabled = false`.
   * ``Boosted when`` a corresponding neutral species is included in the simulation and is also depleted.
