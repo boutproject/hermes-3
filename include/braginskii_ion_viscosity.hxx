@@ -66,6 +66,7 @@ private:
   BoutReal density_floor;            ///< Minimum density used in calculating Pi_ciperp
   bool diagnose;                     ///< Output additional diagnostics?
   bool viscous_heating;              ///< Include the heating due to viscosity?
+  bool bndry_viscosity_flux;
   /// Per-species diagnostics
   struct Diagnostics {
     Field3D Pi_ciperp; ///< Perpendicular part of Pi scalar

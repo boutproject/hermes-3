@@ -78,6 +78,8 @@ BraginskiiIonViscosity::BraginskiiIonViscosity(const std::string& name,
                                   "modification to viscosity")
                              .withDefault(4.0);
 
+  bndry_viscosity_flux = options["bndry_viscosity_flux"].withDefault<bool>(true);
+
   precondition = options["precondition"]
                      .doc("Apply parallel viscosity preconditioner")
                      .withDefault<bool>(false);
@@ -318,7 +320,9 @@ void BraginskiiIonViscosity::transform_impl(GuardedOptions& state) {
       Field3D div_Pi_cipar;
       if (mesh->isFci()) {
         Field3D dummy;
-        div_Pi_cipar = sqrtB * Div_par_K_Grad_par_mod(eta / Bxy, sqrtB * V, dummy, true);
+        div_Pi_cipar =
+            sqrtB
+            * Div_par_K_Grad_par_mod(eta / Bxy, sqrtB * V, dummy, bndry_viscosity_flux);
       } else {
         div_Pi_cipar = sqrtB * FV::Div_par_K_Grad_par(eta / Bxy, sqrtB * V);
       }
