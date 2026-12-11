@@ -119,6 +119,12 @@ SheathBoundaryFci::SheathBoundaryFci(std::string name, Options& alloptions, Solv
                             "bohm_smoothing * C_i (0 = sharp)")
                        .withDefault(std::sqrt(0.1));
 
+  skip_one_cell_tubes =
+      options["skip_one_cell_flux_tubes"]
+          .doc("Do not apply the sheath where the field line ends on the wall in both "
+               "directions (one-cell flux tubes, pnt.valid() < 1)")
+          .withDefault<bool>(false);
+
   const Options& units = alloptions["units"];
   const BoutReal Tnorm = units["eV"];
 
@@ -232,6 +238,9 @@ void SheathBoundaryFci::transform_impl(GuardedOptions& state) {
                                : zeroFrom(Ni);
 
       mesh->getCoordinates()->getYBoundary().iter([&](auto& pnt) {
+        if (skip_one_cell_tubes and pnt.valid() < 1) {
+          return; // one-cell flux tube: keep the parallel BCs set by the evolve components
+        }
         const BoutReal Ni_im = limitFree(pnt, Ni, density_boundary_mode);
         const BoutReal Ti_im = limitFree(pnt, Ti, temperature_boundary_mode);
         const BoutReal Te_im = limitFree(pnt, Te, temperature_boundary_mode);
@@ -260,6 +269,9 @@ void SheathBoundaryFci::transform_impl(GuardedOptions& state) {
     // at mesh->ystart and mesh->yend indices
 
     mesh->getCoordinates()->getYBoundary().iter([&](auto& pnt) {
+      if (skip_one_cell_tubes and pnt.valid() < 1) {
+        return; // one-cell flux tube: keep the parallel BCs set by the evolve components
+      }
       const auto& i = pnt.ind();
 
       const BoutReal Ne_im = limitFree(pnt, Ne, density_boundary_mode);
@@ -293,6 +305,9 @@ void SheathBoundaryFci::transform_impl(GuardedOptions& state) {
   hflux_e = zeroFrom(electron_energy_source); // sheath heat flux for diagnostics
 
   mesh->getCoordinates()->getYBoundary().iter([&](auto& pnt) {
+    if (skip_one_cell_tubes and pnt.valid() < 1) {
+      return; // one-cell flux tube: keep the parallel BCs set by the evolve components
+    }
     const auto& i = pnt.ind();
 
     pnt.next(Ne) = limitFree(pnt, Ne, density_boundary_mode);
@@ -401,6 +416,9 @@ void SheathBoundaryFci::transform_impl(GuardedOptions& state) {
     // saved in diagnostics struct and then destroyed and re-created for next species
 
     mesh->getCoordinates()->getYBoundary().iter([&](auto& pnt) {
+      if (skip_one_cell_tubes and pnt.valid() < 1) {
+        return; // one-cell flux tube: keep the parallel BCs set by the evolve components
+      }
       const auto& i = pnt.ind();
 
       // Free gradient of log electron density and temperature
