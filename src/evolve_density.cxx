@@ -346,7 +346,10 @@ void EvolveDensity::finally(const Options& state) {
   Sn = get<Field3D>(species["density_source"]);
   ddt(N) += Sn;
 
-  limitSink(ddt(N), N, density_sink_limit, density_sink_threshold);
+  if (!(density_sink_limit == SinkLimit::none)) {
+    density_sink_added = limitSink(ddt(N), N, density_sink_limit, density_sink_threshold);
+    ddt(N) += density_sink_added;
+  }
 
   // Scale time derivatives
   if (state.isSet("scale_timederivs")) {
@@ -425,6 +428,16 @@ void EvolveDensity::outputVars(Options& state) {
                     {"long_name", name + " external number density source"},
                     {"species", name},
                     {"source", "evolve_density"}});
+
+    if (!(density_sink_limit == SinkLimit::none)) {
+      set_with_attrs(state[name + std::string("_sink_limit_density")], density_sink_added,
+                     {{"time_dimension", "t"},
+                      {"units", "m^-3 s^-1"},
+                      {"conversion", Nnorm * Omega_ci},
+                      {"standard_name", "Artificial density sink limit source"},
+                      {"species", name},
+                      {"source", "evolve_density"}});
+    }
 
     // If fluxes have been set then add them to the output
     auto rho_s0 = get<BoutReal>(state["rho_s0"]);

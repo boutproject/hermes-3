@@ -240,9 +240,7 @@ BOUT_ENUM_CLASS(SinkLimit, none, hard, smooth);
 /// Not conservative: returns the rate added back (>= 0), e.g. for diagnostics.
 inline Field3D limitSink(Field3D& dfdt, const Field3D& c, SinkLimit mode, BoutReal c_th) {
   Field3D added{zeroFrom(c)};
-  if (mode == SinkLimit::none) {
-    return added;
-  }
+
   BOUT_FOR(i, c.getRegion("RGN_NOBNDRY")) {
     const BoutReal d = dfdt[i];
     if (d >= 0.0) {
@@ -255,7 +253,7 @@ inline Field3D limitSink(Field3D& dfdt, const Field3D& c, SinkLimit mode, BoutRe
       const BoutReal p = std::max(c[i], 0.0);
       w = SQ(p) / (SQ(p) + SQ(c_th));
     }
-    dfdt[i] = w * d;
+
     added[i] = (w - 1.0) * d;
   }
   return added;

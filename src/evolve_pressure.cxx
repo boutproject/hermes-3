@@ -440,8 +440,11 @@ void EvolvePressure::finally(const Options& state) {
     // This is active when P < 0 or when N < density_floor
     ddt(P) += N * T - P;
   }
-
-  limitSink(ddt(P), T, temperature_sink_limit, temperature_sink_threshold);
+  if (!(temperature_sink_limit == SinkLimit::none)) {
+    temperature_sink_added =
+        limitSink(ddt(P), T, temperature_sink_limit, temperature_sink_threshold);
+    ddt(P) += temperature_sink_added;
+  }
 
   // Scale time derivatives
   if (state.isSet("scale_timederivs")) {
@@ -494,6 +497,18 @@ void EvolvePressure::outputVars(Options& state) {
                                                 {"source", "evolve_pressure"}});
 
   if (diagnose) {
+
+    if (!(temperature_sink_limit == SinkLimit::none)) {
+      set_with_attrs(state[name + std::string("_sink_limit_temperature")],
+                     temperature_sink_added,
+                     {{"time_dimension", "t"},
+                      {"units", "Pa s^-1"},
+                      {"conversion", Pnorm * Omega_ci},
+                      {"standard_name", "Artificial temperature sink limit source"},
+                      {"species", name},
+                      {"source", "evolve_pressure"}});
+    }
+
     set_with_attrs(state[std::string("T") + name], T,
                    {{"time_dimension", "t"},
                     {"units", "eV"},
