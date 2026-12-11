@@ -331,7 +331,7 @@ void SheathBoundaryFci::transform_impl(GuardedOptions& state) {
       // Divide by volume of cell to get energy loss rate (< 0)
       const BoutReal power = flux / coord->cell_volume()[i];
 
-      electron_energy_source[i] -= pnt.dir() * power;
+      electron_energy_source[i] -= std::max(pnt.dir() * power, 0.0);
     }
   }); // End of yboundary.iter
 
@@ -442,7 +442,7 @@ void SheathBoundaryFci::transform_impl(GuardedOptions& state) {
         // Divide by volume of cell to get energy loss rate (< 0)
 
         const BoutReal power = flux / coord->cell_volume()[i];
-        energy_source[i] -= pnt.dir() * power;
+        energy_source[i] -= std::max(pnt.dir() * power, 0.0);
       }
     }); // End of yboundary.iter
 
