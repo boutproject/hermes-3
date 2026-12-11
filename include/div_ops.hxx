@@ -27,6 +27,7 @@
 #define DIV_OPS_H
 
 #include <bout/assert.hxx>
+#include <bout/bout_enum_class.hxx>
 #include <bout/bout_types.hxx>
 #include <bout/boutexception.hxx>
 #include <bout/coordinates.hxx>
@@ -50,6 +51,41 @@
  */
 Field3D Div_par_diffusion_index(const Field3D& f, bool bndry_flux = true);
 
+/// Scheme of Div_n_bxGrad_f_B_XPPM on FCI meshes, the same in all components
+/// (option hermes:fci_exb_scheme)
+BOUT_ENUM_CLASS(FciExbScheme, arakawa, upwind);
+
+/// Set the FCI scheme of Div_n_bxGrad_f_B_XPPM. Hermes::init calls this with the
+/// option hermes:fci_exb_scheme, before the components are created.
+void setFciExbScheme(FciExbScheme scheme);
+FciExbScheme fciExbScheme();
+
+/*!
+ * Div (n b x Grad(f) / B): advection of n by the E x B drift when f = phi
+ *
+ * Field-aligned meshes: finite volume, with face values of n from a slope-limited
+ * (MC) reconstruction.
+ *
+ * FCI meshes: one of two schemes, chosen by setFciExbScheme:
+ *
+ *   arakawa (default)  -(1/J) [K n, f]  with  K = sqrt(g_22) / B
+ *       where [a, b] is the Arakawa bracket in index space in each X-Z plane.
+ *       Second order. Conserves n, and the E x B energy: the volume integral of
+ *       f Div(n b x Grad(f) / B) vanishes to round-off when f does not vary along
+ *       the radial boundaries (on the cells next to them). No numerical dissipation.
+ *
+ *   upwind  finite volume fluxes through the cell faces, with face values of n
+ *       from an upwind MC-limited reconstruction. Second order where the fields
+ *       are smooth. Conserves n; the limiter dissipates E x B energy.
+ *
+ * bndry_flux  If false, no flux crosses the radial (X) boundaries. With arakawa
+ *             the bracket then uses K n mirrored and f antisymmetric about its Z
+ *             average in the X guard cells; the guard cells of n and f are not
+ *             changed.
+ * poloidal    If true, includes X-Y flows (field-aligned meshes only)
+ * positive    If true, limit advected quantity n to be positive
+ *             (field-aligned meshes only)
+ */
 Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flux = true,
                               bool poloidal = false, bool positive = false);
 

@@ -3,6 +3,7 @@
 # Python script to run and analyse MMS test
 
 import sys
+from itertools import product
 from pathlib import Path
 
 from boutdata.collect import collect
@@ -26,12 +27,19 @@ nproc = 1
 
 varnames = ["Nh+"]
 
-results = {}
-for var in varnames:
-    results[var] = {"l2": [], "inf": []}
+# Both FCI E x B schemes (hermes:fci_exb_scheme)
+schemes = ["arakawa", "upwind"]
 
-for ny in nylist:
-    args = f"mesh:file={gridname(ny)} nout={nout} timestep={timestep}"
+results = {}
+for scheme in schemes:
+    for var in varnames:
+        results[(scheme, var)] = {"l2": [], "inf": []}
+
+for scheme, ny in product(schemes, nylist):
+    args = (
+        f"mesh:file={gridname(ny)} nout={nout} timestep={timestep}"
+        f" hermes:fci_exb_scheme={scheme}"
+    )
 
     print("Running with " + args)
 
@@ -42,7 +50,7 @@ for ny in nylist:
     cmd = "../../../hermes-3 " + args
     # Launch using MPI
     _, out = launch_safe(cmd, nproc=nproc, pipe=True)
-    Path(f"run.log.{ny}").write_text(out)
+    Path(f"run.log.{scheme}.{ny}").write_text(out)
 
     # Collect data
     for var in varnames:
@@ -51,23 +59,24 @@ for ny in nylist:
 
         l2 = sqrt(mean(E**2))
         linf = max(abs(E))
-        results[var]["l2"].append(l2)
-        results[var]["inf"].append(linf)
+        results[(scheme, var)]["l2"].append(l2)
+        results[(scheme, var)]["inf"].append(linf)
 
-        print(f"Error norm {var}: l-2 {l2:f} l-inf {linf:f}")
+        print(f"Error norm {scheme} {var}: l-2 {l2:f} l-inf {linf:f}")
 
 # Calculate grid spacing
 dy = 1.0 / array(nylist)
 
 success = True
 
-for var in varnames:
-    l2 = results[var]["l2"]
-    order = log(l2[-1] / l2[-2]) / log(dy[-1] / dy[-2])
-    print(f"Convergence order {var} = {order:f}")
+for scheme in schemes:
+    for var in varnames:
+        l2 = results[(scheme, var)]["l2"]
+        order = log(l2[-1] / l2[-2]) / log(dy[-1] / dy[-2])
+        print(f"Convergence order {scheme} {var} = {order:f}")
 
-    if order < 1.8:
-        success = False
+        if order < 1.8:
+            success = False
 
 
 if success:
