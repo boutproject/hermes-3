@@ -50,10 +50,11 @@ EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* so
                           .withDefault<BoutReal>(0.1)
                       / get<BoutReal>(alloptions["units"]["eV"]);
 
-  temperature_floor_log = options["temperature_floor_log"]
-                              .doc("Temperature floor for the log interpolation in Fci")
-                              .withDefault<BoutReal>(1e-3)
-                          / get<BoutReal>(alloptions["units"]["eV"]);
+  temperature_floor_log =
+      options["temperature_floor_log"]
+          .doc("Temperature floor for the log interpolation in Fci [eV]")
+          .withDefault<BoutReal>(1e-3)
+      / get<BoutReal>(alloptions["units"]["eV"]);
 
   low_T_diffuse_perp = options["low_T_diffuse_perp"]
                            .doc("Add cross-field diffusion at low temperature?")
@@ -133,6 +134,10 @@ EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* so
           .doc("Temperature below which the net sink is limited [eV]")
           .withDefault<BoutReal>(0.1)
       / Tnorm;
+
+  if (temperature_sink_threshold <= 0.0) {
+    throw BoutException("temperature_sink_threshold has to be > 0!");
+  }
 
   auto& p_options = alloptions[std::string("P") + name];
   source_normalisation =
@@ -271,8 +276,7 @@ void EvolvePressure::transform_impl(GuardedOptions& state) {
     // It is probably safer to interpolate T itself, and then calculate the parallel slices
     // We use the same trick as for conduction and viscosity.
 
-    Field3D logT =
-        log(softFloor(Field3D{T}, temperature_floor_log)); // e.g. 1e-8 normalised
+    Field3D logT = log(softFloor(Field3D{T}, temperature_floor_log));
     logT.calcParallelSlices();
     logT.applyParallelBoundary("parallel_neumann_o1"); // see note on the BC below
 
