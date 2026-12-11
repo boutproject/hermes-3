@@ -94,6 +94,9 @@ private:
   BoutReal hyper_z;   ///< Hyper-diffusion
   BoutReal hyper_z_T; ///< 4th-order dissipation in T
 
+  SinkLimit temperature_sink_limit{SinkLimit::none};
+  BoutReal temperature_sink_threshold;
+
   bool diagnose;                 ///< Output additional diagnostics?
   bool enable_precon;            ///< Enable preconditioner?
   BoutReal source_normalisation; ///< Normalisation factor [Pa/s]

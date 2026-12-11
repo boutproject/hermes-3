@@ -2,6 +2,8 @@
 #ifndef HERMES_UTILS_H
 #define HERMES_UTILS_H
 
+#include "bout/field3d.hxx"
+#include "bout/utils.hxx"
 #include <algorithm>
 
 #include "bout/bout_enum_class.hxx"
@@ -227,3 +229,34 @@ struct join {
 // Helper to get the value out
 template <const std::string_view&... Strs>
 static constexpr auto join_v = join<Strs...>::value;
+
+BOUT_ENUM_CLASS(SinkLimit, none, hard, smooth);
+
+/// Weaken the net sink in \p dfdt where the controlling quantity \p c is small.
+///   hard:   no sink where c < c_th
+///   smooth: sink scaled by w = p^2 / (p^2 + c_th^2), with p = max(c, 0)
+/// Positive dfdt (sources) is never changed. Applied to the fully assembled
+/// time derivative, so it acts on the net sink regardless of which term causes it.
+/// Not conservative: returns the rate added back (>= 0), e.g. for diagnostics.
+inline Field3D limitSink(Field3D& dfdt, const Field3D& c, SinkLimit mode, BoutReal c_th) {
+  Field3D added{zeroFrom(c)};
+  if (mode == SinkLimit::none) {
+    return added;
+  }
+  BOUT_FOR(i, c.getRegion("RGN_NOBNDRY")) {
+    const BoutReal d = dfdt[i];
+    if (d >= 0.0) {
+      continue; // only sinks are limited
+    }
+    BoutReal w = 1.0;
+    if (mode == SinkLimit::hard) {
+      w = (c[i] < c_th) ? 0.0 : 1.0;
+    } else {
+      const BoutReal p = std::max(c[i], 0.0);
+      w = SQ(p) / (SQ(p) + SQ(c_th));
+    }
+    dfdt[i] = w * d;
+    added[i] = (w - 1.0) * d;
+  }
+  return added;
+}

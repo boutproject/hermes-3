@@ -84,6 +84,9 @@ private:
   BoutReal time_normalisation;   ///< Normalisation factor [s]
   FieldGeneratorPtr source_prefactor_function;
 
+  SinkLimit density_sink_limit{SinkLimit::none};
+  BoutReal density_sink_threshold;
+
   /// Modifies the `source` member variable
   void updateSource(BoutReal time);
 

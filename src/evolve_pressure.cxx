@@ -123,6 +123,17 @@ EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* so
   const BoutReal Tnorm = units["eV"];
   const BoutReal Omega_ci = 1. / units["seconds"].as<BoutReal>();
 
+  temperature_sink_limit =
+      options["temperature_sink_limit"]
+          .doc("Limit the net sink of ddt(P) at low T: none, hard, smooth")
+          .withDefault(SinkLimit::none);
+
+  temperature_sink_threshold =
+      options["temperature_sink_threshold"]
+          .doc("Normalised density below which the net sink is limited")
+          .withDefault<BoutReal>(0.1)
+      / Tnorm;
+
   auto& p_options = alloptions[std::string("P") + name];
   source_normalisation =
       SI::qe * Nnorm * Tnorm * Omega_ci; // [Pa/s] or [W/m^3] if converted to energy
@@ -429,6 +440,8 @@ void EvolvePressure::finally(const Options& state) {
     // This is active when P < 0 or when N < density_floor
     ddt(P) += N * T - P;
   }
+
+  limitSink(ddt(P), T, temperature_sink_limit, temperature_sink_threshold);
 
   // Scale time derivatives
   if (state.isSet("scale_timederivs")) {
