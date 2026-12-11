@@ -4,11 +4,13 @@
 #include <vector>
 
 #include <bout/bout_types.hxx>
+#include <bout/constants.hxx>
 #include <bout/region.hxx>
 #include <bout/solver.hxx>
 #include <bout/utils.hxx>
 #include "gtest/gtest.h"
 
+#include "../../include/braginskii_collisions.hxx"
 #include "../../include/braginskii_conduction.hxx"
 #include "fake_mesh_fixture.hxx"
 #include "test_extras.hxx" // FakeMesh
@@ -295,6 +297,127 @@ TEST_F(BraginskiiConductionTest, KappaTimescaleLimitOpenFieldLines) {
     EXPECT_DOUBLE_EQ(kappa_par_all[i],
                      kappa_par_unlimited_all[i] * kappa_par_max_all[i]
                          / (kappa_par_unlimited_all[i] + kappa_par_max_all[i]));
+  }
+}
+
+namespace {
+/// Options for conduction of electrons and one singly charged ion species,
+/// with default kappa coefficients, in the given collisions mode
+Options makeElectronIonOptions(const std::string& mode) {
+  Options opts{
+      {"units",
+       {{"eV", 1.0}, {"meters", 1.0}, {"seconds", 1.0}, {"inv_meters_cubed", 1e19}}}};
+  for (const std::string sp : {"e", "d+"}) {
+    opts[sp]["type"] = "evolve_pressure";
+    opts[sp]["thermal_conduction"] = true;
+    opts[sp]["conduction_collisions_mode"] = mode;
+  }
+  return opts;
+}
+
+/// Electron and deuterium ion state, n = 1e19 m^-3, T = 50 eV
+Options makeElectronIonState() {
+  Options state{{"fastest_wave", 0.}};
+  state["species"]["e"]["AA"] = SI::Me / SI::Mp;
+  state["species"]["e"]["charge"] = -1.;
+  state["species"]["d+"]["AA"] = 2.;
+  state["species"]["d+"]["charge"] = 1.;
+  for (const std::string sp : {"e", "d+"}) {
+    state["species"][sp]["density"] = 1.;
+    state["species"][sp]["temperature"] = 50.;
+    state["species"][sp]["pressure"] = 50.;
+    state["species"][sp]["velocity"] = 0.;
+  }
+  return state;
+}
+} // namespace
+
+TEST_F(BraginskiiConductionTest, ElectronConductivityIsBraginskii) {
+  // Braginskii: kappa_e = 3.16 p_e tau_e / m_e for Z = 1, with tau_e the electron-ion
+  // collision time. The 3.16 already contains the effect of e-e collisions.
+  // In normalised units, kappa_par = 3.16 * P / (AA * nu), where nu is the sum of the
+  // electron-ion rates in braginskii mode; multispecies mode also adds the
+  // electron-neutral rate. The e-e rate never enters.
+  const BoutReal nu_ei = 1.3;  // e-d+
+  const BoutReal nu_ehe = 0.4; // e-he+, a second ion species
+  const BoutReal nu_en = 0.25; // e-d, a neutral
+  for (const BoutReal nu_ee : {0.7, 5.0}) {
+    Options state = makeElectronIonState();
+    state["species"]["e"]["collision_frequencies"]["e_e_coll"] = nu_ee;
+    state["species"]["e"]["collision_frequencies"]["e_d+_coll"] = nu_ei;
+    state["species"]["e"]["collision_frequencies"]["e_he+_coll"] = nu_ehe;
+    state["species"]["e"]["collision_frequencies"]["e_d_coll"] = nu_en;
+    state["species"]["d+"]["collision_frequencies"]["d+_d+_coll"] = 1.;
+    const BoutReal AA = state["species"]["e"]["AA"].as<BoutReal>();
+
+    for (const std::string mode : {"braginskii", "multispecies"}) {
+      const BoutReal nu = nu_ei + nu_ehe + (mode == "multispecies" ? nu_en : 0.);
+      const BoutReal expected = 3.16 * 50. / (AA * nu);
+
+      Options state_mode = state.copy();
+      Options opts = makeElectronIonOptions(mode);
+      BraginskiiConduction component("conduction", opts, nullptr);
+      component.declareAllSpecies({"e", "d+", "he+", "d"});
+      component.transform(state_mode);
+
+      const Field3D kappa = state_mode["species"]["e"]["kappa_par"];
+      BOUT_FOR_SERIAL(i, kappa.getRegion("RGN_NOBNDRY")) {
+        EXPECT_NEAR(kappa[i], expected, 1e-12 * expected) << "mode " << mode;
+      }
+    }
+  }
+}
+
+TEST_F(BraginskiiConductionTest, ElectronsNeedIonCollisions) {
+  // e-e collisions alone are not enough for electron conduction, in either mode
+  for (const std::string mode : {"braginskii", "multispecies"}) {
+    Options state = makeElectronIonState();
+    state["species"]["e"]["collision_frequencies"]["e_e_coll"] = 1.;
+    state["species"]["d+"]["collision_frequencies"]["d+_d+_coll"] = 1.;
+
+    Options opts = makeElectronIonOptions(mode);
+    BraginskiiConduction component("conduction", opts, nullptr);
+    component.declareAllSpecies({"e", "d+"});
+    EXPECT_THROW(component.transform(state), BoutException) << "mode " << mode;
+  }
+}
+
+TEST_F(BraginskiiConductionTest, SingleIonModesAgreeWithBraginskiiCollisions) {
+  // With the rates of the collisions component, braginskii and multispecies modes give
+  // the same conductivity for one singly charged ion species:
+  //  - electrons: exactly, both use the e-i rate only (no electron-neutral collisions
+  //    here)
+  //  - ions: up to the ion-electron collisions that multispecies also counts, which
+  //    are slower than ion-ion collisions by about sqrt(2 m_e / m_i) (2.2 % for
+  //    deuterium, Te = Ti)
+  Options collision_opts{
+      {"units",
+       {{"eV", 1.0}, {"meters", 1.0}, {"seconds", 1.0}, {"inv_meters_cubed", 1e19}}}};
+  BraginskiiCollisions collisions("collisions", collision_opts, nullptr);
+  Options state = makeElectronIonState();
+  collisions.declareAllSpecies(SpeciesInformation({"e"}, {}, {"d+"}, {}));
+  collisions.transform(state);
+  Options state_brag = state.copy();
+  Options state_multi = state.copy();
+
+  Options opts_brag = makeElectronIonOptions("braginskii");
+  Options opts_multi = makeElectronIonOptions("multispecies");
+  BraginskiiConduction brag("conduction", opts_brag, nullptr);
+  BraginskiiConduction multi("conduction", opts_multi, nullptr);
+  brag.declareAllSpecies({"e", "d+"});
+  multi.declareAllSpecies({"e", "d+"});
+  brag.transform(state_brag);
+  multi.transform(state_multi);
+
+  const Field3D ke_brag = state_brag["species"]["e"]["kappa_par"];
+  const Field3D ke_multi = state_multi["species"]["e"]["kappa_par"];
+  const Field3D ki_brag = state_brag["species"]["d+"]["kappa_par"];
+  const Field3D ki_multi = state_multi["species"]["d+"]["kappa_par"];
+  BOUT_FOR_SERIAL(i, ke_brag.getRegion("RGN_NOBNDRY")) {
+    EXPECT_GT(ke_brag[i], 0.);
+    EXPECT_NEAR(ke_multi[i], ke_brag[i], 1e-12 * ke_brag[i]);
+    EXPECT_GT(ki_brag[i], 0.);
+    EXPECT_NEAR(ki_multi[i] / ki_brag[i], 1., 0.04);
   }
 }
 

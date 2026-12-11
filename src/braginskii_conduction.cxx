@@ -59,10 +59,11 @@ BraginskiiConduction::BraginskiiConduction(const std::string& name, Options& all
       default_kappa = 3.9;
       break;
     case SpeciesType::electron:
-      // Hermes-3 electron collision time is in Fitzpatrick form (3.187 in
-      // https://farside.ph.utexas.edu/teaching/plasma/Plasma/node41.html) This means that
-      // the Braginskii prefactor of 3.16 needs to be divided by sqrt(2) to be consistent.
-      default_kappa = 3.16 / sqrt(2);
+      // Braginskii's 3.16 (Z = 1) is defined with the electron-ion collision time
+      // and already contains the effect of e-e collisions, so both modes use it with
+      // the e-i rate and never with e-e; multispecies adds the other electron
+      // collisions (e.g. e-n).
+      default_kappa = 3.16;
       break;
     case SpeciesType::neutral:
       default_kappa = 2.5;
@@ -74,7 +75,7 @@ BraginskiiConduction::BraginskiiConduction(const std::string& name, Options& all
     all_kappa_coefficient[name] =
         options["kappa_coefficient"]
             .doc("Numerical coefficient in parallel heat conduction. Default is "
-                 "3.16/sqrt(2) for electrons, 2.5 for neutrals and 3.9 otherwise")
+                 "3.16 for electrons, 2.5 for neutrals and 3.9 otherwise")
             .withDefault(default_kappa);
 
     all_kappa_limit_alpha[name] =
@@ -99,8 +100,9 @@ BraginskiiConduction::BraginskiiConduction(const std::string& name, Options& all
             .withDefault<bool>(!mesh->isFci());
     all_conduction_collisions_mode[name] =
         options["conduction_collisions_mode"]
-            .doc("Can be multispecies: all collisions, or "
-                 "braginskii: self collisions and ie")
+            .doc("Can be multispecies: all collisions (for electrons all except e-e, "
+                 "which is already included in the Braginskii coefficient), or "
+                 "braginskii: self collisions for ions, e-i collisions for electrons")
             .withDefault<std::string>("multispecies");
   }
 
@@ -112,7 +114,11 @@ BraginskiiConduction::BraginskiiConduction(const std::string& name, Options& all
   std::vector<std::string> species;
   for (const auto& [sp, mode] : all_conduction_collisions_mode) {
     species.push_back(sp);
-    if (mode == "braginskii" and identifySpeciesType(sp) != SpeciesType::neutral) {
+    if (mode == "braginskii" and identifySpeciesType(sp) == SpeciesType::electron) {
+      // Electron-ion collisions (see transform_impl)
+      setPermissions(readIfSet(fmt::format("species:{}:collision_frequencies:{}_{}_coll",
+                                           sp, sp, "{positive_ions}")));
+    } else if (mode == "braginskii" and identifySpeciesType(sp) != SpeciesType::neutral) {
       setPermissions(readIfSet(
           fmt::format("species:{}:collision_frequencies:{}_{}_coll", sp, sp, sp)));
     } else if (mode == "multispecies") {
@@ -162,7 +168,7 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
     auto species = state["species"][name];
     const std::string conduction_collisions_mode = all_conduction_collisions_mode[name];
 
-    // Braginskii mode: plasma - self collisions and ei, neutrals - CX, IZ
+    // Braginskii mode: ions - self collisions, electrons - electron-ion collisions
     if (all_collision_names.count(name) == 0) { /// Calculate only once - at the beginning
       std::vector<std::string> collision_names;
       const auto species_type = identifySpeciesType(species.name());
@@ -176,9 +182,18 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
             throw BoutException("\tBraginskii conduction collisions mode not available "
                                 "for neutrals, choose multispecies or afn");
           } else if (species_type == SpeciesType::electron) {
-            if ( /// Electron-electron collisions
-                (collisionSpeciesMatch(collision_name, species.name(), "e", "coll",
-                                       "exact"))) {
+            // Electron-ion collisions: Braginskii's electron collision time.
+            // Collision names are <species>_<partner>_<type>
+            const auto first = collision_name.find('_');
+            const auto second = collision_name.find('_', first + 1);
+            if (second == std::string::npos) {
+              continue;
+            }
+            const std::string partner =
+                collision_name.substr(first + 1, second - first - 1);
+            if (collisionSpeciesMatch(collision_name, species.name(), partner, "coll",
+                                      "exact")
+                and identifySpeciesType(partner) == SpeciesType::ion) {
               collision_names.push_back(collision_name);
             }
 
@@ -191,16 +206,23 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
           }
         }
 
-        // Multispecies mode: all collisions and CX are included
+        // Multispecies mode: all collisions and CX are included,
+        // except e-e for electrons.
       } else if (conduction_collisions_mode == "multispecies") {
         for (const auto& collision : species["collision_frequencies"].getChildren()) {
 
           const std::string collision_name = collision.second.name();
 
+          if (species_type == SpeciesType::electron
+              and collisionSpeciesMatch(collision_name, species.name(), "e", "coll",
+                                        "exact")) {
+            continue;
+          }
+
           if ( /// Charge exchange
               (collisionSpeciesMatch(collision_name, species.name(), "", "cx", "partial"))
               or
-              /// Any collision (en, in, ee, ii, nn)
+              /// Any collision (en, in, ii, nn; ee is skipped above)
               (collisionSpeciesMatch(collision_name, species.name(), "", "coll",
                                      "partial"))) {
             collision_names.push_back(collision_name);
@@ -233,8 +255,13 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
 
       if (collision_names.empty()) {
         throw BoutException("\tNo collisions found for {:s} in evolve_pressure for "
-                            "selected collisions mode",
-                            species.name());
+                            "selected collisions mode{:s}",
+                            species.name(),
+                            species_type == SpeciesType::electron
+                                ? " (electron conduction does not use e-e collisions, "
+                                  "which the Braginskii coefficient already includes; "
+                                  "it needs electron-ion collisions)"
+                                : "");
       }
 
       /// Write chosen collisions to log file

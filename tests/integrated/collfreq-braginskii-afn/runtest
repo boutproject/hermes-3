@@ -57,7 +57,7 @@ expected_lines = [
     "he+ conduction collisionality mode: 'braginskii' using he+_he+_coll",
     "he neutral collisionality mode: 'afn' using he_he+_iz he_he_coll",
     "d neutral collisionality mode: 'afn' using d_d+_cx d_d+_iz d_d_coll",
-    "e conduction collisionality mode: 'braginskii' using e_e_coll",
+    "e conduction collisionality mode: 'braginskii' using e_d+_coll e_he+_coll",
 ]
 
 for line in expected_lines:
