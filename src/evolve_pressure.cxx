@@ -129,6 +129,12 @@ EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* so
           .doc("Limit the net sink of ddt(P) at low T: none, hard, smooth")
           .withDefault(SinkLimit::none);
 
+  if (temperature_sink_limit == SinkLimit::hard) {
+    throw BoutException("{:s}: temperature_sink_limit = hard is not supported, "
+                        "use smooth (a hard switch on T makes the solver stall)",
+                        name);
+  }
+
   temperature_sink_threshold =
       options["temperature_sink_threshold"]
           .doc("Temperature below which the net sink is limited [eV]")
