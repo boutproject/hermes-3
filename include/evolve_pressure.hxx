@@ -80,8 +80,9 @@ private:
   BoutReal density_floor;     ///< Minimum density for calculating T
   bool low_n_diffuse_perp;    ///< Cross-field diffusion at low density?
   BoutReal temperature_floor; ///< Low temperature scale for low_T_diffuse_perp
-  bool low_T_diffuse_perp;    ///< Add cross-field diffusion at low temperature?
-  BoutReal pressure_floor;    ///< When non-zero pressure is needed
+  BoutReal temperature_floor_log;
+  bool low_T_diffuse_perp; ///< Add cross-field diffusion at low temperature?
+  BoutReal pressure_floor; ///< When non-zero pressure is needed
   bool
       low_p_diffuse_perp; ///< Add artificial cross-field diffusion at low electron pressure?
   bool damp_p_nt;         ///< Damp P - N*T. Active when P < 0 or N < density_floor
@@ -92,6 +93,10 @@ private:
 
   BoutReal hyper_z;   ///< Hyper-diffusion
   BoutReal hyper_z_T; ///< 4th-order dissipation in T
+
+  SinkLimit temperature_sink_limit{SinkLimit::none}; ///< Use function to limit ddt(P) >=0
+  BoutReal temperature_sink_threshold;               ///< Threshold for the sink limiter
+  Field3D temperature_sink_added;
 
   bool diagnose;                 ///< Output additional diagnostics?
   bool enable_precon;            ///< Enable preconditioner?

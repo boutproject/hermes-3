@@ -56,8 +56,21 @@ void Quasineutral::transform_impl(GuardedOptions& state) {
   density = floor(Field3D{rho / (-charge)}, 0.0);
 
   if (density.isFci()) {
-    density.getMesh()->communicate(density);
-    density.applyParallelBoundary("parallel_neumann_o2");
+    Mesh* mesh = density.getMesh();
+    // Guard cells only; no Hermite interpolation of the density itself
+    mesh->communicate_no_slices(density);
+
+    // Interpolate log(density) onto the parallel slices, as for the ion density in
+    // evolve_density: positive by construction, and identical to the ion slices when
+    // the cell values are identical (single ion species, Z = 1, same floor).
+    Field3D log_density = log(softFloor(density, 1e-7));
+    log_density.calcParallelSlices();
+    log_density.applyParallelBoundary(
+        "parallel_neumann_o2"); // as before, now in log space
+
+    density.splitParallelSlices();
+    density.yup() = exp(log_density.yup());
+    density.ydown() = exp(log_density.ydown());
   }
 
   set(species["density"], density);

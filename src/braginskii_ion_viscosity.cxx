@@ -78,6 +78,10 @@ BraginskiiIonViscosity::BraginskiiIonViscosity(const std::string& name,
                                   "modification to viscosity")
                              .withDefault(4.0);
 
+  bndry_viscosity_flux = options["bndry_viscosity_flux"]
+                             .doc("Allow viscosity to act at sheath boundaries?")
+                             .withDefault<bool>(true);
+
   precondition = options["precondition"]
                      .doc("Apply parallel viscosity preconditioner")
                      .withDefault<bool>(false);
@@ -292,16 +296,35 @@ void BraginskiiIonViscosity::transform_impl(GuardedOptions& state) {
       }
 
       eta.applyBoundary("neumann");
-      mesh->communicate(eta);
-      eta.applyParallelBoundary("parallel_neumann_o2");
+      if (mesh->isFci()) {
+        // Guard cells of eta (x and y), but no FCI interpolation of eta itself
+        mesh->communicate_no_slices(eta);
 
+        // Interpolate log(eta) onto the parallel slices: positive by construction,
+        // exact for exponential profiles (eta ~ T^5/2), no clipping kinks.
+        constexpr BoutReal eta_min = 1e-10; // only to keep log() defined where P = 0
+        Field3D log_eta =
+            log(softFloor(eta, eta_min)); // guards are valid -> log valid there too
+        log_eta.calcParallelSlices();     // the FCI interpolation, done once
+        log_eta.applyParallelBoundary(
+            "parallel_neumann_o2"); // linear in log = exponential in eta
+
+        eta.splitParallelSlices();
+        eta.yup() = exp(log_eta.yup());
+        eta.ydown() = exp(log_eta.ydown());
+      } else {
+        mesh->communicate(eta);
+        eta.applyParallelBoundary("parallel_neumann_o2"); // unchanged from master
+      }
       // This term is the parallel flow part of
       // -(2/3) B^(3/2) Grad_par(Pi_ci / B^(3/2))
 
       Field3D div_Pi_cipar;
       if (mesh->isFci()) {
         Field3D dummy;
-        div_Pi_cipar = sqrtB * Div_par_K_Grad_par_mod(eta / Bxy, sqrtB * V, dummy, true);
+        div_Pi_cipar =
+            sqrtB
+            * Div_par_K_Grad_par_mod(eta / Bxy, sqrtB * V, dummy, bndry_viscosity_flux);
       } else {
         div_Pi_cipar = sqrtB * FV::Div_par_K_Grad_par(eta / Bxy, sqrtB * V);
       }

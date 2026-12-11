@@ -112,6 +112,16 @@ EvolveDensity::EvolveDensity(std::string name, Options& alloptions, Solver* solv
                             .doc("Zero the source outside the closed field-line region?")
                             .withDefault<bool>(false);
 
+  density_sink_limit =
+      options["density_sink_limit"]
+          .doc("Limit the net sink of ddt(N) at low N: none, hard, smooth")
+          .withDefault(SinkLimit::none);
+
+  density_sink_threshold = options["density_sink_threshold"]
+                               .doc("Density below which the net sink is limited [m^-3]")
+                               .withDefault<BoutReal>(1e16)
+                           / Nnorm;
+
   source_normalisation = Nnorm * Omega_ci;
   time_normalisation = 1. / Omega_ci;
 
@@ -174,8 +184,18 @@ void EvolveDensity::transform_impl(GuardedOptions& state) {
     // Evolving logN, but most calculations use N
     N = exp(logN);
   }
+  if (mesh->isFci()) {
+    mesh->communicate_no_slices(N);
 
-  mesh->communicate(N);
+    Field3D logN = log(softFloor(N, density_floor)); // e.g. 1e-8 normalised
+    logN.calcParallelSlices();
+    logN.applyParallelBoundary("parallel_neumann_o1"); // see note on the BC below
+    N.splitParallelSlices();
+    N.yup() = exp(logN.yup());
+    N.ydown() = exp(logN.ydown());
+  } else {
+    mesh->communicate(N);
+  }
 
   if (N.isFci()) {
     N.applyParallelBoundary();
@@ -326,6 +346,11 @@ void EvolveDensity::finally(const Options& state) {
   Sn = get<Field3D>(species["density_source"]);
   ddt(N) += Sn;
 
+  if (!(density_sink_limit == SinkLimit::none)) {
+    density_sink_added = limitSink(ddt(N), N, density_sink_limit, density_sink_threshold);
+    ddt(N) += density_sink_added;
+  }
+
   // Scale time derivatives
   if (state.isSet("scale_timederivs")) {
     ddt(N) *= get<Field3D>(state["scale_timederivs"]);
@@ -403,6 +428,16 @@ void EvolveDensity::outputVars(Options& state) {
                     {"long_name", name + " external number density source"},
                     {"species", name},
                     {"source", "evolve_density"}});
+
+    if (!(density_sink_limit == SinkLimit::none)) {
+      set_with_attrs(state[name + std::string("_sink_limit_density")], density_sink_added,
+                     {{"time_dimension", "t"},
+                      {"units", "m^-3 s^-1"},
+                      {"conversion", Nnorm * Omega_ci},
+                      {"standard_name", "Artificial density sink limit source"},
+                      {"species", name},
+                      {"source", "evolve_density"}});
+    }
 
     // If fluxes have been set then add them to the output
     auto rho_s0 = get<BoutReal>(state["rho_s0"]);

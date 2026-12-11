@@ -50,6 +50,12 @@ EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* so
                           .withDefault<BoutReal>(0.1)
                       / get<BoutReal>(alloptions["units"]["eV"]);
 
+  temperature_floor_log =
+      options["temperature_floor_log"]
+          .doc("Temperature floor for the log interpolation in Fci [eV]")
+          .withDefault<BoutReal>(1e-3)
+      / get<BoutReal>(alloptions["units"]["eV"]);
+
   low_T_diffuse_perp = options["low_T_diffuse_perp"]
                            .doc("Add cross-field diffusion at low temperature?")
                            .withDefault<bool>(false);
@@ -117,6 +123,27 @@ EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* so
   const BoutReal Nnorm = units["inv_meters_cubed"];
   const BoutReal Tnorm = units["eV"];
   const BoutReal Omega_ci = 1. / units["seconds"].as<BoutReal>();
+
+  temperature_sink_limit =
+      options["temperature_sink_limit"]
+          .doc("Limit the net sink of ddt(P) at low T: none, hard, smooth")
+          .withDefault(SinkLimit::none);
+
+  if (temperature_sink_limit == SinkLimit::hard) {
+    throw BoutException("{:s}: temperature_sink_limit = hard is not supported, "
+                        "use smooth (a hard switch on T makes the solver stall)",
+                        name);
+  }
+
+  temperature_sink_threshold =
+      options["temperature_sink_threshold"]
+          .doc("Temperature below which the net sink is limited [eV]")
+          .withDefault<BoutReal>(0.1)
+      / Tnorm;
+
+  if (temperature_sink_threshold <= 0.0) {
+    throw BoutException("temperature_sink_threshold has to be > 0!");
+  }
 
   auto& p_options = alloptions[std::string("P") + name];
   source_normalisation =
@@ -248,6 +275,20 @@ void EvolvePressure::transform_impl(GuardedOptions& state) {
 
   Field3DParallel Pfloor = floor(P, 0.0);
   T = Pfloor / softFloor(N, density_floor);
+  if (mesh->isFci()) {
+    // Fci is special here. Parallel slices of T are the ratio of slices of P / slices of N
+    // These are to fields that are interpolated. It can swing this similar to
+    // T_max_swing = P_overshoot / N_undershoot
+    // It is probably safer to interpolate T itself, and then calculate the parallel slices
+    // We use the same trick as for conduction and viscosity.
+
+    Field3D logT = log(softFloor(Field3D{T}, temperature_floor_log));
+    logT.calcParallelSlices();
+    logT.applyParallelBoundary("parallel_neumann_o1"); // see note on the BC below
+
+    T.yup() = exp(logT.yup());
+    T.ydown() = exp(logT.ydown());
+  }
   Pfloor = N * T; // Ensure consistency
 
   set(species["pressure"], Pfloor);
@@ -330,9 +371,9 @@ void EvolvePressure::finally(const Options& state) {
       // Same limiter as Div_par_fvv in evolve_momentum and Div_par_mod in the density
       // equation, so the heating is computed from the fluxes those equations used
       Sp_nvh = (2. / 3) * AA
-               * FV::Div_par_fvv_heating<hermes::Limiter>(
-                   Nlim, V, fastest_wave, flow_ylow_viscous_heating,
-                   fix_momentum_boundary_flux);
+               * FV::Div_par_fvv_heating<hermes::Limiter>(Nlim, V, fastest_wave,
+                                                          flow_ylow_viscous_heating,
+                                                          fix_momentum_boundary_flux);
       flow_ylow_viscous_heating *= AA;
       flow_ylow += flow_ylow_viscous_heating;
       if (numerical_viscous_heating) {
@@ -409,6 +450,11 @@ void EvolvePressure::finally(const Options& state) {
     // This is active when P < 0 or when N < density_floor
     ddt(P) += N * T - P;
   }
+  if (!(temperature_sink_limit == SinkLimit::none)) {
+    temperature_sink_added =
+        limitSink(ddt(P), T, temperature_sink_limit, temperature_sink_threshold);
+    ddt(P) += temperature_sink_added;
+  }
 
   // Scale time derivatives
   if (state.isSet("scale_timederivs")) {
@@ -461,6 +507,18 @@ void EvolvePressure::outputVars(Options& state) {
                                                 {"source", "evolve_pressure"}});
 
   if (diagnose) {
+
+    if (!(temperature_sink_limit == SinkLimit::none)) {
+      set_with_attrs(state[name + std::string("_sink_limit_temperature")],
+                     temperature_sink_added,
+                     {{"time_dimension", "t"},
+                      {"units", "Pa s^-1"},
+                      {"conversion", Pnorm * Omega_ci},
+                      {"standard_name", "Artificial temperature sink limit source"},
+                      {"species", name},
+                      {"source", "evolve_pressure"}});
+    }
+
     set_with_attrs(state[std::string("T") + name], T,
                    {{"time_dimension", "t"},
                     {"units", "eV"},
