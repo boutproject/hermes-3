@@ -78,7 +78,9 @@ BraginskiiIonViscosity::BraginskiiIonViscosity(const std::string& name,
                                   "modification to viscosity")
                              .withDefault(4.0);
 
-  bndry_viscosity_flux = options["bndry_viscosity_flux"].withDefault<bool>(true);
+  bndry_viscosity_flux = options["bndry_viscosity_flux"]
+                             .doc("Allow viscosity to act at sheath boundaries?")
+                             .withDefault<bool>(true);
 
   precondition = options["precondition"]
                      .doc("Apply parallel viscosity preconditioner")

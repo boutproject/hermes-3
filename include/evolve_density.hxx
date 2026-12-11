@@ -84,8 +84,8 @@ private:
   BoutReal time_normalisation;   ///< Normalisation factor [s]
   FieldGeneratorPtr source_prefactor_function;
 
-  SinkLimit density_sink_limit{SinkLimit::none};
-  BoutReal density_sink_threshold;
+  SinkLimit density_sink_limit{SinkLimit::none}; ///< Use function to limit ddt(N) >=0
+  BoutReal density_sink_threshold;               ///< Threshold for the sink limiter
 
   /// Modifies the `source` member variable
   void updateSource(BoutReal time);

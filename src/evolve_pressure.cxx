@@ -130,7 +130,7 @@ EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* so
 
   temperature_sink_threshold =
       options["temperature_sink_threshold"]
-          .doc("Normalised density below which the net sink is limited")
+          .doc("Temperature below which the net sink is limited [eV]")
           .withDefault<BoutReal>(0.1)
       / Tnorm;
 

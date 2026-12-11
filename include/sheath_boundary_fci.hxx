@@ -55,8 +55,9 @@ private:
   Field3DParallel ion_sum; // Sum of ion current at sheath
   bool diagnose;           // Save diagnostic variables?
   Options diagnostics;     // Options object to store diagnostic fields like a dict
-  bool skip_one_cell_tubes;
-  bool no_flow; ///< No flow speed, only remove energy
+  bool
+      skip_one_cell_tubes; ///< Dont use sheath boundaries at a cell with two sheath boundaries
+  bool no_flow;            ///< No flow speed, only remove energy
 
   int density_boundary_mode, pressure_boundary_mode,
       temperature_boundary_mode; ///< BC mode: 0=LimitFree, 1=ExponentialFree, 2=LinearFree

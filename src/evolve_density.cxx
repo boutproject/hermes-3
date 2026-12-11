@@ -117,11 +117,10 @@ EvolveDensity::EvolveDensity(std::string name, Options& alloptions, Solver* solv
           .doc("Limit the net sink of ddt(N) at low N: none, hard, smooth")
           .withDefault(SinkLimit::none);
 
-  density_sink_threshold =
-      options["density_sink_threshold"]
-          .doc("Normalised density below which the net sink is limited")
-          .withDefault<BoutReal>(1e16)
-      / Nnorm;
+  density_sink_threshold = options["density_sink_threshold"]
+                               .doc("Density below which the net sink is limited [m^-3]")
+                               .withDefault<BoutReal>(1e16)
+                           / Nnorm;
 
   source_normalisation = Nnorm * Omega_ci;
   time_normalisation = 1. / Omega_ci;
