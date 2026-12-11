@@ -66,7 +66,8 @@ BoutReal apply_limiter(BoutReal unlimited, BoutReal max,
 }
 
 Field3D Div_a_Grad_perp_all(Field3D& a, Field3D& f, Field3D& flow_xlow,
-                            Field3D& flow_ylow, std::shared_ptr<FCI::dagp_fv> dagpop) {
+                            Field3D& flow_ylow,
+                            std::shared_ptr<FV::Div_a_Grad_perp_FCI> dagpop) {
 
   if (a.isFci()) {
     return (*dagpop)(a, f, flow_xlow, flow_ylow, false);
@@ -466,7 +467,7 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
   }
 
   if (mesh->isFci()) {
-    dagp_op = FCI::getDagp_fv(mesh, meters);
+    dagp_op = FV::Div_a_Grad_perp_FCI::create(mesh, meters);
   }
 
   substitutePermissions("name", {name});
