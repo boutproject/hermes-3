@@ -108,7 +108,7 @@ void EvolveMomentum::transform_impl(GuardedOptions& state) {
 
   if (mesh->isFci()) {
     // FCI: interpolate V itself onto the parallel slices instead of NV_up / N_up
-    Field3D V_par = NV.asField3D() / (AA * Nlim.asField3D()); // interior values
+    Field3D V_par = NV / (AA * Nlim.asField3D()); // interior values
     V_par.copyBoundary(V); // boundary conditions of V, i.e. from [Vh+] (incl. bndry_par)
     V_par.applyBoundary(); // x guards from the configured BCs
     mesh->communicate(V_par);      // guards + FCI interpolation of V

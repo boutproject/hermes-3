@@ -369,7 +369,7 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
       kappa_par.yup() = exp(log_kappa.yup());
       kappa_par.ydown() = exp(log_kappa.ydown());
     } else {
-      mesh->communicate(kappa);
+      mesh->communicate(kappa_par);
       for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
         for (int jz = 0; jz < mesh->LocalNz; jz++) {
           auto i = indexAt(kappa_par, r.ind, mesh->ystart, jz);

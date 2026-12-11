@@ -177,7 +177,7 @@ void EvolveDensity::transform_impl(GuardedOptions& state) {
   if (mesh->isFci()) {
     mesh->communicate_no_slices(N);
 
-    Field3D logN = log(softFloor(N.asField3D(), density_floor)); // e.g. 1e-8 normalised
+    Field3D logN = log(softFloor(N, density_floor)); // e.g. 1e-8 normalised
     logN.calcParallelSlices();
     logN.applyParallelBoundary("parallel_neumann_o1"); // see note on the BC below
     N.splitParallelSlices();

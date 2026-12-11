@@ -80,8 +80,9 @@ private:
   BoutReal density_floor;     ///< Minimum density for calculating T
   bool low_n_diffuse_perp;    ///< Cross-field diffusion at low density?
   BoutReal temperature_floor; ///< Low temperature scale for low_T_diffuse_perp
-  bool low_T_diffuse_perp;    ///< Add cross-field diffusion at low temperature?
-  BoutReal pressure_floor;    ///< When non-zero pressure is needed
+  BoutReal temperature_floor_log;
+  bool low_T_diffuse_perp; ///< Add cross-field diffusion at low temperature?
+  BoutReal pressure_floor; ///< When non-zero pressure is needed
   bool
       low_p_diffuse_perp; ///< Add artificial cross-field diffusion at low electron pressure?
   bool damp_p_nt;         ///< Damp P - N*T. Active when P < 0 or N < density_floor
