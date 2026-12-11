@@ -63,7 +63,7 @@ void Quasineutral::transform_impl(GuardedOptions& state) {
     // Interpolate log(density) onto the parallel slices, as for the ion density in
     // evolve_density: positive by construction, and identical to the ion slices when
     // the cell values are identical (single ion species, Z = 1, same floor).
-    Field3D log_density = log(softFloor(density, density_floor_log));
+    Field3D log_density = log(softFloor(density, 1e-8));
     log_density.calcParallelSlices();
     log_density.applyParallelBoundary(
         "parallel_neumann_o2"); // as before, now in log space
