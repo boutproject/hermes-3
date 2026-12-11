@@ -86,7 +86,7 @@ ReactionParser::get_species(std::vector<std::string> species_names,
     break;
   }
   case species_filter::electron:
-    // Select only electrons ('e'). Mainly useful to detect cases where no electrons
+    // Select only electrons. Mainly useful to detect cases where no electrons
     // are involved in a reaction.
     std::copy_if(species_names.begin(), species_names.end(),
                  std::back_inserter(filtered_species_names), [](std::string sp_name) {
@@ -94,7 +94,7 @@ ReactionParser::get_species(std::vector<std::string> species_names,
                  });
     break;
   case species_filter::heavy:
-    // Filter out electrons ('e')
+    // Filter out electrons
     std::copy_if(species_names.begin(), species_names.end(),
                  std::back_inserter(filtered_species_names), [](std::string sp_name) {
                    return SpeciesParser::get_type(sp_name) != SpeciesType::electron;

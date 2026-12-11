@@ -46,7 +46,6 @@ struct SpeciesInformation {
 
   SpeciesInformation(const std::initializer_list<std::string> species) {
     for (const auto& sp : species) {
-      // FIXME: SpeciesParser has no concept of ebeam
       const SpeciesParser parsed_species(sp);
       const SpeciesType type = parsed_species.get_type();
       if (type == SpeciesType::electron) {

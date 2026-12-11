@@ -163,6 +163,10 @@ TEST_F(SpeciesParserTest, NoIonisationRecombinationOfElectrons) {
   SpeciesParser electron("e");
   EXPECT_THROW(electron.ionised(), BoutException);
   EXPECT_THROW(electron.recombined(), BoutException);
+
+  SpeciesParser beam("ebeam");
+  EXPECT_THROW(beam.ionised(), BoutException);
+  EXPECT_THROW(beam.recombined(), BoutException);
 }
 
 /// @brief Check that element long names are set correctly.
@@ -184,8 +188,9 @@ TEST_F(SpeciesParserTest, LongNames) {
   ASSERT_EQ(parser6.long_name(), "li");
 }
 
-/// Check special case of electrons
-TEST_F(SpeciesParserTest, ParseElectron) {
+/// Check parsing of special-case species strings
+/// Includes legacy "ebeam" for electrons and "i" for generic ions
+TEST_F(SpeciesParserTest, SpecialCaseStrs) {
   // "e" parsed as electron
   SpeciesParser parser1("e");
   EXPECT_EQ(parser1.get_charge(), -1);
@@ -198,6 +203,27 @@ TEST_F(SpeciesParserTest, ParseElectron) {
   EXPECT_EQ(parser2.get_base_species(), "e");
   EXPECT_EQ(parser2.get_str(), "e");
   EXPECT_EQ(parser2.get_supplied_str(), "e-");
+
+  SpeciesParser parser3("ebeam");
+  EXPECT_EQ(parser3.get_type(), SpeciesType::electron);
+  EXPECT_EQ(parser3.get_charge(), -1);
+  EXPECT_EQ(parser3.get_element(), "e");
+  EXPECT_EQ(parser3.get_base_species(), "e");
+  EXPECT_EQ(parser3.get_str(), "ebeam");
+  EXPECT_EQ(parser3.get_supplied_str(), "ebeam");
+  EXPECT_EQ(parser3.long_name(), "electron");
+  EXPECT_FALSE(parser3.is_molecule());
+
+  // Legacy generic ion string in various forms
+  for (const auto* str : {"i", "I", "2i"}) {
+    const SpeciesParser parser4(str);
+    EXPECT_EQ(parser4.get_type(), SpeciesType::ion) << str;
+    
+    EXPECT_EQ(parser4.get_str(), "i") << str;
+    EXPECT_EQ(parser4.get_charge(), 1) << str;
+    EXPECT_FALSE(parser4.is_neutral()) << str;
+    EXPECT_EQ(parser4.get_base_species(), "i") << str;
+  }
 
   // Charges other than -1 throw for electrons
   ASSERT_THROW(SpeciesParser("e-2"), BoutException);

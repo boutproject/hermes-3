@@ -37,7 +37,8 @@ public:
    *     e.g. "2he" is parsed as "he"
    * - A "+" or a "-", optionally followed by an integer is interpreted as the charge.
    *     e.g. "he-1" (-1), "H" (0) or "ne+8" (+8)
-   * - Electrons are a special case and can be specified as "e" or "e-".
+   * - Electrons are a special case and can be specified as "e", "e-" or "ebeam"
+   * - The legacy generic ion species "i" is assigned a charge +1
    *
    * @param species_str The species string to parse
    * @throws BoutException if the string cannot be parsed or contains invalid information

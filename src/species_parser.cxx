@@ -40,6 +40,11 @@ std::string construct_species_str(std::string base_species, int charge) {
   return base_species + charge_str;
 }
 
+/// Identify special-case strings that should be interpreted as electrons
+bool is_electron_str(const std::string& species_str) {
+  return species_str == "e" or species_str == "ebeam";
+}
+
 } // namespace
 
 SpeciesType SpeciesParser::get_type(const std::string& species_str) {
@@ -49,21 +54,17 @@ SpeciesType SpeciesParser::get_type(const std::string& species_str) {
 /**
  * @brief Map the parsed species to a SpeciesType.
  *
- * @details Recognise special-case strings like "i" and "e"; othewise use the
- * charge and molecular status extracted from the species string to determine type.
+ * @details Recognise electrons by their element. For other species, use the
+ * parsed charge and molecular status to determine type
  *
  * @return SpeciesType
  */
 SpeciesType SpeciesParser::get_type() const {
-  // (Recognise 'e' as an electron)
+  // Electrons are assigned an 'element' of 'e'
   if (get_element() == "e") {
     return SpeciesType::electron;
   }
 
-  // (Recognise legacy generic ion name, which has no explicit charge suffix)
-  if (get_str() == "i") {
-    return SpeciesType::ion;
-  }
   // Molecules and molecular ions
   if (is_molecule()) {
     if (get_charge() == 0) {
@@ -83,8 +84,21 @@ SpeciesType SpeciesParser::get_type() const {
 SpeciesParser::SpeciesParser(const std::string& species_str)
     : supplied_species_str(species_str) {
 
-  // Capture 1. base species (element with optional molecule count), 2. charge sign and
-  // 3. charge magnitude. Any leading number is discarded in a non-capturing group.
+  // Bypass the normal parsing for special-case electron strings
+  if (is_electron_str(species_str)) {
+    this->base_species = "e";
+    this->charge = -1;
+    this->element = "e";
+    this->_is_molecule = false;
+    this->species_str = species_str;
+    return;
+  }
+
+  /*
+  Capture the base species in group 1, with its element and optional molecule count in
+  groups 2 and 3. Groups 4 and 5 capture the charge sign and magnitude. Any leading number
+  is discarded in a non-capturing group.
+  */
   static const std::regex pattern(
       "(?:[1-9][0-9]*)?(([a-zA-Z]{1,2})([1-9][0-9]*)?)([+-]?)([1-9][0-9]*)?");
   std::smatch all_components;
@@ -102,18 +116,19 @@ SpeciesParser::SpeciesParser(const std::string& species_str)
       0, static_cast<std::string::size_type>(all_components[2].length()));
   this->_is_molecule = all_components[3].matched;
 
-  // Store charge. Electron is a special case
-  if (species_str == "e") {
-    this->charge = -1;
-  } else {
-    int sign = all_components[4] == "+" ? 1 : all_components[4] == "-" ? -1 : 0;
-    int num = (all_components[5].length() == 0) ? 1 : stringToInt(all_components[5]);
-    this->charge = sign * num;
-  }
+  // Store charge
+  int sign = all_components[4] == "+" ? 1 : all_components[4] == "-" ? -1 : 0;
+  int num = (all_components[5].length() == 0) ? 1 : stringToInt(all_components[5]);
+  this->charge = sign * num;
 
   // The stored species string is a sanitized version of the input;
   // Any leading number is discarded and the string is always lower case
   this->species_str = construct_species_str(this->base_species, this->charge);
+
+  // Give the legacy generic ion species a charge of +1
+  if (this->species_str == "i") {
+    this->charge = 1;
+  }
 }
 
 ///
@@ -135,7 +150,7 @@ std::string SpeciesParser::long_name() const {
 
 ///
 SpeciesParser SpeciesParser::ionised() {
-  if (this->base_species == "e") {
+  if (this->element == "e") {
     throw BoutException("Cannot change electron charge!");
   }
   return SpeciesParser(*this, this->charge + 1);
@@ -143,7 +158,7 @@ SpeciesParser SpeciesParser::ionised() {
 
 ///
 SpeciesParser SpeciesParser::recombined() {
-  if (this->base_species == "e") {
+  if (this->element == "e") {
     throw BoutException("Cannot change electron charge!");
   }
   return SpeciesParser(*this, this->charge - 1);
