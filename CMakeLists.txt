@@ -127,6 +127,7 @@ set(HERMES_SOURCES
     src/vorticity.cxx
     include/adhoc_potential.hxx
     include/adas_reaction.hxx
+    include/adas_argon.hxx
     include/adas_carbon.hxx
     include/adas_neon.hxx
     include/amjuel_data.hxx
