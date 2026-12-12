@@ -1420,6 +1420,48 @@ handle both field-aligned and Fci boundaries.
 Operators
 ~~~~~~~~~~~~~~
 
+.. _subsubsec-fci-exb:
+
+E x B advection
+^^^^^^^^^^^^^^^
+
+All components advect with the E x B drift through one function,
+``Div_n_bxGrad_f_B_XPPM(n, phi)``, which on FCI meshes computes
+:math:`\nabla\cdot\left(n\,\mathbf{b}\times\nabla\phi/B\right)` in each X-Z
+plane. The option ``hermes:fci_exb_scheme`` sets the scheme for all
+components:
+
+``arakawa`` (default)
+   Flux form
+
+   .. math::
+
+      \nabla\cdot\left(n\frac{\mathbf{b}\times\nabla\phi}{B}\right) =
+      -\frac{1}{J}\left[K n, \phi\right], \qquad K = \frac{\sqrt{g_{22}}}{B}
+
+   where :math:`[a, b]` is the Arakawa bracket in index space (x, z). The
+   flux through a cell face is :math:`n\sqrt{g_{22}}\,dy\,\Delta\phi/B`, with
+   :math:`\Delta\phi` the difference of :math:`\phi` along the face, so the
+   form holds on non-orthogonal cells. Second order. It conserves particles
+   and the E x B energy: :math:`\sum J\,dx\,dz\,\phi\,\nabla\cdot(n\mathbf{v}_E)`
+   vanishes to round-off when :math:`\phi` does not vary along the radial
+   boundaries (on the cells next to them). The scheme adds no numerical dissipation, so a turbulence
+   simulation needs explicit dissipation at the grid scale (for example
+   ``hyper_z`` in the vorticity component).
+
+``upwind``
+   Finite volume: :math:`\phi` on the cell corners gives the velocities on
+   the faces, and the face values of :math:`n` come from an upwind
+   reconstruction with the MC slope limiter. Second order where the fields are
+   smooth. It conserves particles; the limiter dissipates E x B energy at the
+   grid scale.
+
+With ``bndry_flux = false`` no flux crosses the radial boundaries in either
+scheme. The unit tests ``DivOpsFCITest`` check the conservation of particles
+and energy of the ``arakawa`` scheme on a metric that varies in all three
+directions; the integrated test ``2D-density-ExB-fci`` checks its order of
+convergence.
+
 .. _sec-tests:
 
 Tests

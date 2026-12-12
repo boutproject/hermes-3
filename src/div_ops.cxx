@@ -29,6 +29,7 @@
 #include <bout/build_config.hxx>
 #include <bout/coordinates.hxx>
 #include <bout/derivs.hxx>
+#include <bout/difops.hxx>
 #include <bout/field.hxx>
 #include <bout/field3d.hxx>
 #include <bout/fv_ops_impl.hxx>
@@ -109,6 +110,112 @@ void MC(Stencil1D& n) {
   n.R = n.c + 0.5 * slope;
 }
 
+namespace {
+/// Scheme of Div_n_bxGrad_f_B_XPPM on FCI meshes
+FciExbScheme fci_exb_scheme = FciExbScheme::arakawa;
+
+/// f without parallel slices (shares the data of f)
+Field3D withoutSlices(const Field3D& f) {
+  Field3D result{f};
+  result.clearParallelSlices();
+  return result;
+}
+
+/// Copy of f in which the X guard cells mirror the cells inside the domain
+Field3D mirroredX(const Field3D& f) {
+  Field3D result = copy(f);
+  Mesh* m = f.getMesh();
+  if (m->firstX()) {
+    for (int i = 0; i < m->xstart; i++) {
+      for (int j = 0; j < m->LocalNy; j++) {
+        for (int k = 0; k < m->LocalNz; k++) {
+          result(m->xstart - 1 - i, j, k) = f(m->xstart + i, j, k);
+        }
+      }
+    }
+  }
+  if (m->lastX()) {
+    for (int i = 0; i < m->LocalNx - 1 - m->xend; i++) {
+      for (int j = 0; j < m->LocalNy; j++) {
+        for (int k = 0; k < m->LocalNz; k++) {
+          result(m->xend + 1 + i, j, k) = f(m->xend - i, j, k);
+        }
+      }
+    }
+  }
+  return result;
+}
+
+/// Copy of f in which the X guard cells are antisymmetric about the Z average of
+/// the boundary value, so that f on each radial boundary is constant in Z
+Field3D constantOnBoundaryX(const Field3D& f) {
+  Field3D result = copy(f);
+  Mesh* m = f.getMesh();
+  const int nz = m->LocalNz;
+  if (m->firstX()) {
+    for (int j = 0; j < m->LocalNy; j++) {
+      BoutReal fbndry = 0.0;
+      for (int k = 0; k < nz; k++) {
+        fbndry += 0.5 * (f(m->xstart - 1, j, k) + f(m->xstart, j, k));
+      }
+      fbndry /= nz;
+      for (int i = 0; i < m->xstart; i++) {
+        for (int k = 0; k < nz; k++) {
+          result(m->xstart - 1 - i, j, k) = 2. * fbndry - f(m->xstart + i, j, k);
+        }
+      }
+    }
+  }
+  if (m->lastX()) {
+    for (int j = 0; j < m->LocalNy; j++) {
+      BoutReal fbndry = 0.0;
+      for (int k = 0; k < nz; k++) {
+        fbndry += 0.5 * (f(m->xend + 1, j, k) + f(m->xend, j, k));
+      }
+      fbndry /= nz;
+      for (int i = 0; i < m->LocalNx - 1 - m->xend; i++) {
+        for (int k = 0; k < nz; k++) {
+          result(m->xend + 1 + i, j, k) = 2. * fbndry - f(m->xend - i, j, k);
+        }
+      }
+    }
+  }
+  return result;
+}
+
+/// FCI meshes: Div (n b x Grad(f) / B) = -(1/J) [K n, f], K = sqrt(g_22) / B
+///
+/// The flux of n through a face between cells is n times the difference of f
+/// along the face, times sqrt(g_22) dy / B. The Arakawa bracket in index space
+/// sums these fluxes: the sum over each X-Z plane is zero (Z is periodic), and
+/// sum(f [K n, f]) is zero, so n and the E x B energy are conserved.
+Field3D Div_n_bxGrad_f_B_FCI_Arakawa(const Field3D& n, const Field3D& f,
+                                     bool bndry_flux) {
+  const Coordinates* coord = n.getCoordinates();
+
+  // Bracket in each X-Z plane: no parallel slices needed
+  const Coordinates::FieldMetric K = sqrt(coord->g_22()) / coord->Bxy();
+  const Field3D Kn = withoutSlices(Field3D{K}) * withoutSlices(n);
+
+  // No flux through the radial boundaries: all three parts of the Arakawa
+  // bracket (J++, J+x and Jx+) cancel on a boundary face if K n is symmetric
+  // about it and f is antisymmetric about a value constant in Z.
+  const Field3D bracket_nf =
+      bndry_flux ? bracket(Kn, withoutSlices(f), BRACKET_ARAKAWA)
+                 : bracket(mirroredX(Kn), constantOnBoundaryX(withoutSlices(f)),
+                           BRACKET_ARAKAWA);
+
+  const auto& J = coord->J();
+  Field3D result = zeroFrom(n);
+  BOUT_FOR(i, result.getRegion("RGN_NOBNDRY")) { result[i] = -bracket_nf[i] / J[i]; }
+  return result;
+}
+} // namespace
+
+void setFciExbScheme(FciExbScheme scheme) { fci_exb_scheme = scheme; }
+
+FciExbScheme fciExbScheme() { return fci_exb_scheme; }
+
 /* ***USED***
  *  Div (n * b x Grad(f)/B)
  *
@@ -118,6 +225,10 @@ void MC(Stencil1D& n) {
  */
 Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flux,
                               bool poloidal, bool positive) {
+  if (n.isFci() and fci_exb_scheme == FciExbScheme::arakawa) {
+    return Div_n_bxGrad_f_B_FCI_Arakawa(n, f, bndry_flux);
+  }
+
   Field3D result{0.0};
 
   Coordinates* coord = mesh->getCoordinates();

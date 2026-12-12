@@ -38,6 +38,7 @@
 #include "include/cx_reaction.hxx"
 #include "include/detachment_controller.hxx"
 #include "include/diamagnetic_drift.hxx"
+#include "include/div_ops.hxx"
 #include "include/electromagnetic.hxx"
 #include "include/electron_force_balance.hxx"
 #include "include/evolve_density.hxx"
@@ -194,6 +195,15 @@ int Hermes::init(bool restarting) {
   Tnorm = options["Tnorm"].doc("Reference temperature [eV]").withDefault(100.);
   Nnorm = options["Nnorm"].doc("Reference density [m^-3]").withDefault(1e19);
   Bnorm = options["Bnorm"].doc("Reference magnetic field [T]").withDefault(1.0);
+
+  // FCI meshes: E x B advection scheme, the same in all components (see div_ops.hxx)
+  setFciExbScheme(FciExbSchemeFromString(
+      options["fci_exb_scheme"]
+          .doc("FCI meshes: E x B advection scheme in all components. arakawa: flux "
+               "form -(1/J)[K n, phi], K = sqrt(g_22)/B, with the Arakawa bracket; "
+               "conserves particles and E x B energy. upwind: finite volume with "
+               "MC-limited upwind face values; dissipative")
+          .withDefault(toString(FciExbScheme::arakawa))));
 
   Cs0 = sqrt(SI::qe * Tnorm / SI::Mp); // Reference sound speed [m/s]
   Omega_ci = SI::qe * Bnorm / SI::Mp;  // Ion cyclotron frequency [1/s]
