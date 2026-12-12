@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Native equation closure, global MPI sums and diagnostic independence."""
+
+import argparse
+import shlex
+import shutil
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from boutdata import collect
+from boututils.run_wrapper import launch_safe
+
+HERE = Path(__file__).resolve().parent
+cli = argparse.ArgumentParser(description=__doc__)
+cli.add_argument("--exe", type=Path, required=True)
+cli.add_argument("--output-root", type=Path)
+args = cli.parse_args()
+root = args.output_root or Path(tempfile.mkdtemp(prefix="hermes-domain-balance-"))
+
+
+def run(label, nproc, diagnose):
+    directory = root / label
+    directory.mkdir(parents=True, exist_ok=False)
+    shutil.copyfile(HERE / "data/BOUT.inp", directory / "BOUT.inp")
+    command = shlex.join(
+        [
+            str(args.exe.resolve()),
+            "-d",
+            str(directory.resolve()),
+            "restart=false",
+            "NXPE=1",
+            f"i:diagnose={str(diagnose).lower()}",
+            f"e:diagnose={str(diagnose).lower()}",
+        ]
+    )
+    launch_safe(
+        command, nproc=nproc, mthread=1, output=shlex.quote(str(directory / "run.log"))
+    )
+
+    def read(name):
+        return np.asarray(
+            collect(name, path=directory, xguards=False, yguards=False, info=False)
+        )
+
+    fields = {name: read(name) for name in ("Ni", "Pi", "Pe", "NVi")}
+    for name, field in fields.items():
+        assert np.isfinite(field).all(), (label, name)
+    balances = {}
+    for component, quantity in (
+        ("density_i", "particles_i"),
+        ("pressure_i", "thermal_i"),
+        ("pressure_e", "thermal_e"),
+    ):
+        terms = ["input", "sources", "out_exb", "out_parallel", "out_other"]
+        if component.startswith("pressure"):
+            terms += ["pressure_work", "numerical_heat"]
+        prefix = f"balance_{component}_{quantity}_"
+        terms = {term: read(prefix + term) for term in terms}
+        balances.update({prefix + term: value for term, value in terms.items()})
+        if diagnose:
+            rhs = read(prefix + "rhs")
+            summed = terms["input"] + terms["sources"]
+            summed -= terms["out_exb"] + terms["out_parallel"] + terms["out_other"]
+            if component.startswith("pressure"):
+                summed += terms["pressure_work"] + terms["numerical_heat"]
+            np.testing.assert_allclose(rhs, summed, rtol=1e-11, atol=1e-10)
+    for species in ("i", "e"):
+        prefix = f"balance_sheath_boundary_thermal_{species}_heat_"
+        heat = sum(
+            read(prefix + side)
+            for side in ("lower_y", "upper_y", "lower_y_inner", "upper_y_inner")
+        )
+        assert np.all(heat > 0), (label, species)
+        balances[prefix + "sum"] = heat
+    return fields, balances
+
+
+reference, reference_balance = run("serial", 1, True)
+quiet, quiet_balance = run("diagnostics-off", 1, False)
+distributed, distributed_balance = run("y-split", 2, True)
+for name in reference:
+    np.testing.assert_allclose(reference[name], quiet[name], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(reference[name], distributed[name], rtol=2e-7, atol=1e-9)
+for name in reference_balance:
+    np.testing.assert_allclose(
+        reference_balance[name], quiet_balance[name], rtol=1e-12, atol=1e-10
+    )
+    np.testing.assert_allclose(
+        reference_balance[name], distributed_balance[name], rtol=2e-6, atol=1e-8
+    )
+print("Domain balance closure, MPI and diagnostic independence passed")
+print(f"Native outputs retained in {root}")

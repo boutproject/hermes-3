@@ -75,6 +75,80 @@ Editing documentation is much easier if you can compile it locally using the fol
    //marketplace.visualstudio.com/items?itemName=ms-vscode.live-server>`__ which
    can stream it to your browser.
 
+.. _sec-domain-balance:
+
+Domain balance diagnostics
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``DomainBalance`` records volume integrals of the terms used by a component
+and saves MPI-reduced scalar diagnostics. It supports density, pressure,
+momentum, Braginskii conduction, classical diffusion, diamagnetic drift and
+sheath heat accounting independently of the choice of energy formulation.
+
+Integrals exclude guard cells and use ``J * dx * dy * dz``, including the
+simulated toroidal extent. Contributions are accumulated locally during
+RHS evaluation; MPI reduction occurs only in ``outputVars``. Start each
+RHS evaluation with ``clear()`` so repeated evaluations do not accumulate
+stale contributions. All ranks must insert the same quantity/term keys,
+including zero contributions on ranks without a relevant boundary.
+``initTargets`` supplies these zero entries for all four possible Y targets.
+
+For example, after evaluating a production transport operator once:
+
+.. code-block:: cpp
+
+   balance.clear();
+   const Field3D transport = FV::Div_par_mod(n, v, speed, flow);
+   balance.set("particles_d+", "out_parallel", transport);
+   balance.addTargets("particles_d+", "target", flow);
+   balance.set("particles_d+", "rhs", ddt(n));
+
+   // In outputVars, after the normalisations are available:
+   balance.output(state, "density_d+", diagnose);
+
+``set(quantity, term, field)`` replaces an entry with the field's local
+volume integral; ``add(quantity, term, value)`` adds an already-integrated
+local scalar. ``addTargets`` sums the production operator's area-integrated
+lower-face flow at physical Y boundaries, reversing the sign at lower Y.
+It excludes radial guards and initialises absent target entries to zero.
+Target labels are ``lower_y``, ``upper_y``, ``lower_y_inner`` and
+``upper_y_inner``; ``present_*`` entries count physical target faces.
+These flow diagnostics depend on the flux exported by the chosen operator.
+Structured Y-face target sums are omitted for FCI; volume-integrated source
+and transport rates remain available.
+
+Outputs are named ``balance_<component>_<quantity>_<term>`` and carry
+``balance_quantity``, ``balance_term``, ``source``, ``units`` and
+``conversion`` attributes. Stored values are normalised; multiplying by
+``conversion`` gives SI units. Quantities beginning with ``particles_``
+are particle rates [s\ :sup:`-1`]; energy rates are [W], energy ``content``
+entries are [J], and ``present_*`` counts are dimensionless. The historical
+``ion_energy`` label in transport components sums non-electron thermal
+energy source terms; it does not require evolving total ion energy.
+
+``input`` and ``sources`` are positive when adding particles or energy;
+``out_*`` and target flows are positive when leaving the domain.
+``pressure_work`` and ``numerical_heat`` are signed contributions to the
+thermal-energy rate. For a pressure component, the scalar identity is
+
+.. math::
+
+   \dot E_{\rm th}=P_{\rm input}+P_{\rm sources}
+      -P_{\rm out,ExB}-P_{\rm out,parallel}-P_{\rm out,other}
+      +P_{\rm pressure\ work}+P_{\rm numerical\ heat}.
+
+The scalars are saved even with ``diagnose = false``, except ``rhs``.
+Detailed momentum force/work fields and additional numerical-heating
+checks require ``diagnose = true``. Electron parallel kinetic target flows
+are available for the native parallel operator; their extra diagnostic
+calculation is omitted with FCI, which does not implement that heating
+operator. Recording a diagnostic does not enable its corresponding heat
+source or change the configured transport, boundary treatment or limiter.
+
+The ``domain-balance`` integrated test runs the ``hermes-3`` executable on a
+small open field line to check scalar equation closure, MPI agreement and
+unchanged evolution when detailed diagnostics are disabled.
+
 Debugging: running for one iteration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
