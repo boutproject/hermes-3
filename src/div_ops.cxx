@@ -194,7 +194,8 @@ Field3D Div_n_bxGrad_f_B_FCI_Arakawa(const Field3D& n, const Field3D& f,
   const Coordinates* coord = n.getCoordinates();
 
   // Bracket in each X-Z plane: no parallel slices needed
-  const Field3D Kn = withoutSlices(sqrt(coord->g_22()) / coord->Bxy()) * withoutSlices(n);
+  const Coordinates::FieldMetric K = sqrt(coord->g_22()) / coord->Bxy();
+  const Field3D Kn = withoutSlices(Field3D{K}) * withoutSlices(n);
 
   // No flux through the radial boundaries: all three parts of the Arakawa
   // bracket (J++, J+x and Jx+) cancel on a boundary face if K n is symmetric

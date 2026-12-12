@@ -34,6 +34,9 @@ INSTANTIATE_TEST_SUITE_P(DIVOPS, DivOpsTest,
                          testing::Combine(testing::Bool(), testing::Bool(),
                                           testing::Bool()));
 
+#if BOUT_USE_METRIC_3D
+// FCI meshes need 3D metrics
+
 // FCI mesh: 8 X points inside the domain (MXG = 2), one Y point, 16 Z points
 class DivOpsFCITest : public FakeMeshFixture_tmpl<12, 3, 16, true, 2> {
 public:
@@ -130,3 +133,4 @@ TEST_F(DivOpsFCITest, AdvectiveFormDoesNotConserve) {
   EXPECT_GT(std::abs(relativeIntegral(advective, Field3D{1.0})), 1e-3);
   EXPECT_GT(std::abs(relativeIntegral(advective, phi)), 1e-3);
 }
+#endif // BOUT_USE_METRIC_3D
