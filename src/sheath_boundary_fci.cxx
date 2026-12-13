@@ -143,17 +143,17 @@ SheathBoundaryFci::SheathBoundaryFci(std::string name, Options& alloptions, Solv
   density_boundary_mode =
       options["density_boundary_mode"]
           .doc("BC mode: 0=LimitFree, 1=ExponentialFree, 2=LinearFree")
-          .withDefault<int>(1);
+          .withDefault<int>(0);
 
   pressure_boundary_mode =
       options["pressure_boundary_mode"]
           .doc("BC mode: 0=LimitFree, 1=ExponentialFree, 2=LinearFree")
-          .withDefault<int>(1);
+          .withDefault<int>(0);
 
   temperature_boundary_mode =
       options["temperature_boundary_mode"]
           .doc("BC mode: 0=LimitFree, 1=ExponentialFree, 2=LinearFree")
-          .withDefault<int>(1);
+          .withDefault<int>(0);
 
   diagnose = options["diagnose"]
                  .doc("Save additional output diagnostics")
