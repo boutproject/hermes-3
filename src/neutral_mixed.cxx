@@ -1085,12 +1085,16 @@ void NeutralMixed::finally(const Options& state) {
     /////////////////////////////////////////////////////
     // Neutral momentum
     TRACE("Neutral momentum");
+    // Numerical dissipation does not converge 2nd order in Fci
+    if (isMMS && mesh->isFci()) {
+      ddt(NVn) = -Div_par(NVn * Vn);
+    } else {
+      ddt(NVn) = -AA
+                 * FV::Div_par_fvv<ParLimiter>( // Momentum flow
+                     Nnlim, Vn, sound_speed);
+    }
 
-    ddt(NVn) = -AA
-                   * FV::Div_par_fvv<ParLimiter>( // Momentum flow
-                       Nnlim, Vn, sound_speed)
-
-               - Grad_par(Pn); // Pressure gradient
+    ddt(NVn) -= Grad_par(Pn); // Pressure gradient
 
     // Perpendicular advection of momentum
     if (nonorthogonal_operators) {
