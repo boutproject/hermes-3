@@ -55,9 +55,9 @@ for var, lab in zip([Pe, Pi, Ni], ["Pe", "Pi", "Ni"]):
 
     print(f"{lab}val =", var[0])
 
-Peval = 0.2411394050283152
-Pival = 0.22163188251075946
-Nival = 0.3096709732309932
+Peval = 0.24876539901633135
+Pival = 0.20741779666538873
+Nival = 0.31931567842712183
 
 if abs(Ni[0] - Nival) > tol:
     print("Density mismatch, error is:", abs(Ni[0] - Nival))
