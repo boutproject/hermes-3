@@ -56,6 +56,11 @@ EvolveDensity::EvolveDensity(std::string name, Options& alloptions, Solver* solv
                            .doc("Perpendicular diffusion at low density")
                            .withDefault<bool>(false);
 
+  use_log_interpolation =
+      options["use_log_interpolation"]
+          .doc("Use interpolation (Fci-only) in log space to preserve positivity?")
+          .withDefault<bool>(true);
+
   pressure_floor = density_floor * temperature_floor;
 
   low_p_diffuse_perp = options["low_p_diffuse_perp"]
@@ -175,7 +180,21 @@ void EvolveDensity::transform_impl(GuardedOptions& state) {
     N = exp(logN);
   }
 
-  mesh->communicate(N);
+  if (mesh->isFci() && use_log_interpolation) {
+    mesh->communicate_no_slices(N);
+
+    Field3D logN = log(softFloor(N, density_floor));
+    logN.calcParallelSlices();
+    // BCs are overwritten afterwards anyway
+    // Just in case something is not well behaved
+    logN.applyParallelBoundary("parallel_neumann_o1");
+
+    N.splitParallelSlices();
+    N.yup() = exp(logN.yup());
+    N.ydown() = exp(logN.ydown());
+  } else {
+    mesh->communicate(N);
+  }
 
   if (N.isFci()) {
     N.applyParallelBoundary();

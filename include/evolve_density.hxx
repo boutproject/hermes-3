@@ -83,6 +83,8 @@ private:
   BoutReal source_normalisation; ///< Normalisation factor [m^-3/s]
   BoutReal time_normalisation;   ///< Normalisation factor [s]
   FieldGeneratorPtr source_prefactor_function;
+  bool
+      use_log_interpolation; ///< Use interpolation (Fci-only) in log space to preserve positivity?
 
   /// Modifies the `source` member variable
   void updateSource(BoutReal time);

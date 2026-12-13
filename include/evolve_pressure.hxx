@@ -89,8 +89,9 @@ private:
   Field3D source, final_source; ///< External pressure source
   Field3D Sp;                   ///< Total pressure source
   FieldGeneratorPtr source_prefactor_function;
-
-  BoutReal hyper_z;   ///< Hyper-diffusion
+  bool
+      use_log_interpolation; ///< Use interpolation (Fci-only) in log space to preserve positivity?
+  BoutReal hyper_z;          ///< Hyper-diffusion
   BoutReal hyper_z_T; ///< 4th-order dissipation in T
 
   bool diagnose;                 ///< Output additional diagnostics?
