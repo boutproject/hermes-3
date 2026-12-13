@@ -30,21 +30,21 @@ void Quasineutral::transform_impl(GuardedOptions& state) {
   std::map<std::string, GuardedOptions> children = allspecies.getChildren();
 
   // Add charge density of other species
-  const Field3D rho = std::accumulate(
+  const Field3DParallel rho = std::accumulate(
       // Iterate through species
       begin(children), end(children),
       // Start with no charge
       Field3D(0.0),
-      [this](Field3D value,
+      [this](Field3DParallel value,
              const std::map<std::string, GuardedOptions>::value_type& name_species) {
         const GuardedOptions species = name_species.second;
         // Add other species which have density and charge
         if (name_species.first != name and species.isSet("charge")
             and species.isSet("density")) {
           // Note: Not assuming that the boundary has been set
-          return Field3D{value
-                         + getNoBoundary<Field3D>(species["density"])
-                               * get<BoutReal>(species["charge"])};
+          return Field3DParallel{value
+                                 + getNoBoundary<Field3D>(species["density"])
+                                       * get<BoutReal>(species["charge"])};
         }
         return value;
       });
@@ -53,12 +53,7 @@ void Quasineutral::transform_impl(GuardedOptions& state) {
   GuardedOptions species = allspecies[name];
 
   // Calculate density required. Floor so that density is >= 0
-  density = floor(Field3D{rho / (-charge)}, 0.0);
-
-  if (density.isFci()) {
-    density.getMesh()->communicate(density);
-    density.applyParallelBoundary("parallel_neumann_o2");
-  }
+  density = floor(rho / (-charge), 0.0);
 
   set(species["density"], density);
 
