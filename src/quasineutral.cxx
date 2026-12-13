@@ -5,7 +5,7 @@
 
 #include <numeric> // for accumulate
 #include <string>
-
+using bout::globals::mesh;
 Quasineutral::Quasineutral(std::string name, Options& alloptions, Solver* UNUSED(solver))
     : NamedComponent(name,
                      {readWrite("species:{name}:{outputs}"),
@@ -28,33 +28,30 @@ void Quasineutral::transform_impl(GuardedOptions& state) {
   // Iterate through all subsections
   GuardedOptions allspecies = state["species"];
   std::map<std::string, GuardedOptions> children = allspecies.getChildren();
+  Field3DParallel rho{0.0};
 
-  // Add charge density of other species
-  const Field3DParallel rho = std::accumulate(
-      // Iterate through species
-      begin(children), end(children),
-      // Start with no charge
-      Field3D(0.0),
-      [this](Field3DParallel value,
-             const std::map<std::string, GuardedOptions>::value_type& name_species) {
-        const GuardedOptions species = name_species.second;
-        // Add other species which have density and charge
-        if (name_species.first != name and species.isSet("charge")
-            and species.isSet("density")) {
-          // Note: Not assuming that the boundary has been set
-          return Field3DParallel{value
-                                 + getNoBoundary<Field3D>(species["density"])
-                                       * get<BoutReal>(species["charge"])};
-        }
-        return value;
-      });
+  for (auto& kv : children) {
 
+    GuardedOptions donorspecies = allspecies[kv.first]; // Note: Need non-const
+    if (!(donorspecies.isSet("charge") and donorspecies.isSet("density"))) {
+      continue; // Skip, go to next species
+    }
+
+    auto q = get<BoutReal>(donorspecies["charge"]);
+
+    Field3D N = GET_NOBOUNDARY(Field3D, donorspecies["density"]);
+
+    rho = rho + N * q;
+  }
+  // Apparently needed downstream
+  // Otherwise assertion failed.
+  // Yet the evolved density does not havea a regionID either.
+  rho.setRegion("RGN_ALL");
   // Set quantites for this species
   GuardedOptions species = allspecies[name];
 
   // Calculate density required. Floor so that density is >= 0
   density = floor(rho / (-charge), 0.0);
-
   set(species["density"], density);
 
   set(species["charge"], charge);
