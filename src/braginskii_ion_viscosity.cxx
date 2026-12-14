@@ -107,7 +107,7 @@ BraginskiiIonViscosity::BraginskiiIonViscosity(const std::string& name,
   use_log_interpolation =
       options["use_log_interpolation"]
           .doc("Use interpolation (Fci-only) in log space to preserve positivity?")
-          .withDefault<bool>(true);
+          .withDefault<bool>(false);
 
   if (perpendicular) {
     // Read curvature vector

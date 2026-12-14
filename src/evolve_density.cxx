@@ -59,7 +59,7 @@ EvolveDensity::EvolveDensity(std::string name, Options& alloptions, Solver* solv
   use_log_interpolation =
       options["use_log_interpolation"]
           .doc("Use interpolation (Fci-only) in log space to preserve positivity?")
-          .withDefault<bool>(true);
+          .withDefault<bool>(false);
 
   pressure_floor = density_floor * temperature_floor;
 

@@ -63,7 +63,7 @@ EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* so
   use_log_interpolation =
       options["use_log_interpolation"]
           .doc("Use interpolation (Fci-only) in log space to preserve positivity?")
-          .withDefault<bool>(true);
+          .withDefault<bool>(false);
 
   damp_p_nt = options["damp_p_nt"]
                   .doc("Damp P - N*T? Active when P < 0 or N < density_floor")

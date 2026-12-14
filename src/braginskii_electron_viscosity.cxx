@@ -41,7 +41,7 @@ BraginskiiElectronViscosity::BraginskiiElectronViscosity(const std::string& name
   use_log_interpolation =
       options["use_log_interpolation"]
           .doc("Use interpolation (Fci-only) in log space to preserve positivity?")
-          .withDefault<bool>(true);
+          .withDefault<bool>(false);
 
   precondition = options["precondition"]
                      .doc("Apply parallel viscosity preconditioner")
@@ -106,7 +106,7 @@ void BraginskiiElectronViscosity::transform_impl(GuardedOptions& state) {
     eta.yup() = exp(log_eta.yup());
     eta.ydown() = exp(log_eta.ydown());
 
-  } else {
+  } else if (mesh->isFci() || eta_limit_alpha > 0.0) {
     mesh->communicate(eta);
     eta.applyParallelBoundary("parallel_neumann_o2");
   }
