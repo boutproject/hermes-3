@@ -253,7 +253,7 @@ void EvolvePressure::transform_impl(GuardedOptions& state) {
 
   Field3DParallel Pfloor = floor(P, 0.0);
   T = Pfloor / softFloor(N, density_floor);
-  if (mesh->isFci() && use_log_interpolation) {
+  if (mesh->isFci()) {
     // Interpolate T itself instead of taking the slices from P/N
     // Fci is special here. Parallel slices of T are the ratio of slices of P / slices of N
     // These are to fields that are interpolated. It can swing this similar to
