@@ -1,22 +1,30 @@
 #include "species_parser.hxx"
 
+#include <algorithm>
 #include <regex>
 
 #include "bout/utils.hxx"
 namespace {
+
+/// List of species names marked invalid because they would cause parsing problems
+constexpr const char* invalid_species_names[] = {"e-1"};
+
 const std::map<std::string, std::string> long_names = {
-    {"e", "electron"}, {"h", "hydrogen"}, {"d", "deuterium"},
-    {"t", "tritium"},  {"he", "helium"},
+    {SpeciesParser::electron_lbl, "electron"},
+    {"h", "hydrogen"},
+    {"d", "deuterium"},
+    {"t", "tritium"},
+    {"he", "helium"},
 };
 
 std::string construct_species_str(std::string base_species, int charge) {
-  if (base_species == "e") {
+  if (base_species == SpeciesParser::electron_lbl) {
     // Special case for electrons
     if (charge != -1) {
       throw BoutException(
           fmt::format("Unexpected charge for electron species! ({})", charge));
     }
-    return "e";
+    return SpeciesParser::electron_lbl;
   }
 
   std::string charge_str("");
@@ -40,15 +48,16 @@ std::string construct_species_str(std::string base_species, int charge) {
   return base_species + charge_str;
 }
 
-/// Identify special-case strings that should be interpreted as electrons
-bool is_electron_str(const std::string& species_str) {
-  return species_str == "e" or species_str == "ebeam";
-}
-
 } // namespace
 
+/// Convenience function to get the type of a species string using a temporary parser instance
 SpeciesType SpeciesParser::get_type(const std::string& species_str) {
   return SpeciesParser(species_str).get_type();
+}
+
+/// Check whether the string is a supported electron component label
+bool SpeciesParser::is_electron_name(const std::string& species_str) {
+  return species_str == electron_lbl || species_str == "e-" || species_str == "ebeam";
 }
 
 /**
@@ -61,7 +70,7 @@ SpeciesType SpeciesParser::get_type(const std::string& species_str) {
  */
 SpeciesType SpeciesParser::get_type() const {
   // Electrons are assigned an 'element' of 'e'
-  if (get_element() == "e") {
+  if (get_element() == electron_lbl) {
     return SpeciesType::electron;
   }
 
@@ -85,10 +94,10 @@ SpeciesParser::SpeciesParser(const std::string& species_str)
     : supplied_species_str(species_str) {
 
   // Bypass the normal parsing for special-case electron strings
-  if (is_electron_str(species_str)) {
-    this->base_species = "e";
+  if (is_electron_name(species_str)) {
+    this->base_species = electron_lbl;
     this->charge = -1;
-    this->element = "e";
+    this->element = electron_lbl;
     this->_is_molecule = false;
     this->species_str = species_str;
     return;
@@ -102,7 +111,10 @@ SpeciesParser::SpeciesParser(const std::string& species_str)
   static const std::regex pattern(
       "(?:[1-9][0-9]*)?(([a-zA-Z]{1,2})([1-9][0-9]*)?)([+-]?)([1-9][0-9]*)?");
   std::smatch all_components;
-  if (!std::regex_match(species_str, all_components, pattern)) {
+  // Disallow particular (and unlikely) species names that would cause parsing problems
+  if (!std::regex_match(species_str, all_components, pattern)
+      || std::ranges::find(invalid_species_names, lowercase(species_str))
+             != std::ranges::end(invalid_species_names)) {
     throw BoutException(fmt::format(
         "Unable to extract species properties from string '{}'", species_str));
   }
@@ -150,7 +162,7 @@ std::string SpeciesParser::long_name() const {
 
 ///
 SpeciesParser SpeciesParser::ionised() {
-  if (this->element == "e") {
+  if (this->element == electron_lbl) {
     throw BoutException("Cannot change electron charge!");
   }
   return SpeciesParser(*this, this->charge + 1);
@@ -158,7 +170,7 @@ SpeciesParser SpeciesParser::ionised() {
 
 ///
 SpeciesParser SpeciesParser::recombined() {
-  if (this->element == "e") {
+  if (this->element == electron_lbl) {
     throw BoutException("Cannot change electron charge!");
   }
   return SpeciesParser(*this, this->charge - 1);

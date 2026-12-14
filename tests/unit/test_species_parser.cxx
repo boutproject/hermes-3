@@ -75,6 +75,9 @@ TEST_F(SpeciesParserTest, InvalidStrings) {
   ASSERT_THROW(SpeciesParser("abc"), BoutException);
   // Invalid charge specifier
   ASSERT_THROW(SpeciesParser("he+0"), BoutException);
+  // Particular species names marked as invalid to prevent parsing problems
+  ASSERT_THROW(SpeciesParser("e-1"), BoutException);
+  ASSERT_THROW(SpeciesParser("E-1"), BoutException);
 }
 
 /// @brief Check ionisation of a highly-ionised species.
@@ -201,7 +204,7 @@ TEST_F(SpeciesParserTest, SpecialCaseStrs) {
   SpeciesParser parser2("e-");
   EXPECT_EQ(parser2.get_charge(), -1);
   EXPECT_EQ(parser2.get_base_species(), "e");
-  EXPECT_EQ(parser2.get_str(), "e");
+  EXPECT_EQ(parser2.get_str(), "e-");
   EXPECT_EQ(parser2.get_supplied_str(), "e-");
 
   SpeciesParser parser3("ebeam");
@@ -224,6 +227,12 @@ TEST_F(SpeciesParserTest, SpecialCaseStrs) {
     EXPECT_FALSE(parser4.is_neutral()) << str;
     EXPECT_EQ(parser4.get_base_species(), "i") << str;
   }
+
+  // Check the related convenience function works too
+  EXPECT_TRUE(SpeciesParser::is_electron_name("e"));
+  EXPECT_TRUE(SpeciesParser::is_electron_name("e-"));
+  EXPECT_TRUE(SpeciesParser::is_electron_name("ebeam"));
+  EXPECT_FALSE(SpeciesParser::is_electron_name("d-"));
 
   // Charges other than -1 throw for electrons
   ASSERT_THROW(SpeciesParser("e-2"), BoutException);

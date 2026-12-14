@@ -535,6 +535,73 @@ TEST_F(LowNSourcesTest, ExternalSourceMomentumAndEnergyFollowConfig) {
 }
 
 /**
+ * @brief Check that pseudo-ionisation and recombination use the configured electron name
+ */
+TEST_F(LowNSourcesTest, PseudoReactionsUseConfiguredElectronSpecies) {
+  constexpr BoutReal density_floor = 1.0;
+  constexpr BoutReal molecule_density = 0.0;
+  const std::string electron_names[] = {"e", "e-", "ebeam"};
+  for (const auto& electron : electron_names) {
+    // Set up options with the named electron species and instantiate the component
+    SCOPED_TRACE(electron);
+    auto options = make_test_options(density_floor, density_floor, density_floor,
+                                     "standard", "low_n_sources, d, d+, " + electron);
+    const BoutReal electron_mass = options["e"]["AA"].as<BoutReal>();
+    options[electron]["AA"].force(electron_mass);
+    const auto& lownsrc_options = options["low_n_sources"];
+    const BoutReal density_threshold =
+        density_floor * lownsrc_options["floor_factor"].as<BoutReal>();
+    const BoutReal density_above_threshold = 2.0 * density_threshold;
+    const BoutReal density_below_threshold = 0.75 * density_threshold;
+    const BoutReal expected_rate = (density_threshold - density_below_threshold)
+                                   / lownsrc_options["timescale"].as<BoutReal>();
+    hermes::LowNSources component("low_n_sources", options);
+
+    // Test scenarios
+    // 1. Ionization enabled: atom density above threshold, ion density below threshold
+    // 2. Recombination enabled: atom density below threshold, ion density above threshold
+    for (const bool ionizing : {true, false}) {
+      SCOPED_TRACE(ionizing);
+      Options state;
+      const BoutReal atom_density =
+          ionizing ? density_above_threshold : density_below_threshold;
+      const BoutReal ion_density =
+          ionizing ? density_below_threshold : density_above_threshold;
+      set_state(state, atom_density, ion_density, molecule_density);
+      auto& species = state["species"];
+      component.transform(state);
+
+      const BoutReal expected = ionizing ? expected_rate : -expected_rate;
+      EXPECT_TRUE(IsFieldEqual(getNonFinal<Field3D>(species[electron]["density_source"]),
+                               expected, "RGN_NOBNDRY"));
+      EXPECT_TRUE(
+          IsFieldEqual(getNonFinal<Field3D>(species[ion_species]["density_source"]),
+                       expected, "RGN_NOBNDRY"));
+      // Only the in-use electron species should have a density source set
+      for (const auto& other : electron_names) {
+        if (other != electron) {
+          EXPECT_FALSE(species[other]["density_source"].isSet());
+        }
+      }
+      // No momentum or energy sources set for electrons
+      EXPECT_FALSE(species[electron]["momentum_source"].isSet());
+      EXPECT_FALSE(species[electron]["energy_source"].isSet());
+    }
+  }
+}
+
+/**
+ * @brief Check that quasineutral ion injection requires evolved electron density
+ */
+TEST_F(LowNSourcesTest, QuasineutralIonInjectionRequiresEvolvedElectrons) {
+  auto options = make_test_options(1.0, 1.0, 1.0, "standard", "low_n_sources, d+, e");
+  options[ion_species]["type"] = "quasineutral";
+  EXPECT_THROW(hermes::LowNSources("low_n_sources", options), BoutException);
+  options["e"]["type"] = "evolve_density";
+  EXPECT_NO_THROW(hermes::LowNSources("low_n_sources", options));
+}
+
+/**
  * @brief Check that source sizes are as expected when the ion density is low, particularly the effect of the external ion source.
  * @details Three scenarios:
  * 1. nion is low, natom is above its threshold (no external source, ionisation boosts ions)

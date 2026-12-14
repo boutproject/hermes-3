@@ -514,6 +514,10 @@ Setting :code:`diagnose = true` adds the target density
 source for each pseudo-reaction to the simulation output, with names such as
 :code:`Sd_low-n_recombination` and :code:`Sd+_low-n_external_src`.
 
+If any ion uses :code:`quasineutral` and :code:`low_n_sources` sets up an external
+source for a singly charged positive ion, the electron species must use
+:code:`evolve_density`.
+
 .. _sec-pseudo-reactions:
 
 Pseudo-reactions

@@ -248,6 +248,9 @@ private:
   /// Participation factors of all species - currently set to 1!
   std::map<std::string, BoutReal> pfactors;
 
+  /// Labels of electron species in the reaction
+  std::vector<std::string> electron_names;
+
   /// Reaction data
   std::unique_ptr<ReactionData> reaction_data;
 

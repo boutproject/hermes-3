@@ -33,6 +33,7 @@ struct PseudoReactionSpec {
   bool boost_requires_deficit{false};
   bool external_src_mom_energy_enabled{true};
   std::string strategy;
+  std::string electron_species_for_ext_src;
 };
 
 /**
@@ -61,6 +62,8 @@ private:
   PseudoReactionType type;
   /// Whether external ion sources add momentum and energy sources as well as density
   bool external_src_mom_energy_enabled;
+  /// Evolved electron species; receives a charge-balancing external source, if required
+  std::string electron_species_for_ext_src;
   /// Threshold density below which the source term is activated
   BoutReal density_threshold;
   /// Deficit-reduction timescale in normalised units, before gates and boosts
@@ -93,6 +96,7 @@ private:
 inline PseudoReaction::PseudoReaction(Options& options, const PseudoReactionSpec& spec)
     : Reaction(component_name, options, true), type(spec.type),
       external_src_mom_energy_enabled(spec.external_src_mom_energy_enabled),
+      electron_species_for_ext_src(spec.electron_species_for_ext_src),
       density_threshold(spec.density_threshold), timescale(spec.timescale),
       target_species(spec.target_species), gate_species(spec.gate_species),
       gate_species_threshold(spec.gate_species_threshold),
@@ -195,29 +199,43 @@ inline RateData PseudoReaction::get_rate(GuardedOptions& state) {
 }
 
 /**
- * @brief Add momentum and energy for external ion sources.
+ * @brief Addional sources for external injection pseudo-reactions.
  *
  * @details The external ion source abuses the reaction framework using a string like "ion -> 2ion".
- * Since the only reactant has a +ve population change, Reaction::transform_impl won't generate momentum
- * or energy sources. Add them here instead, unless they've been explicitly disabled.
+ * Since the only reactant has a +ve population change, Reaction::transform_impl won't generate
+ * momentum or energy sources. Add them here instead, unless they've been explicitly disabled.  If
+ * ions are quasi-neutral and electron density is evolved, a corresponding electron source is added.
  *
  */
 inline void PseudoReaction::transform_additional(GuardedOptions& state,
                                                  const RateData& rate_calc_results) {
-  // Momentum and energy sources (for the external ion source only)
-  if (this->type != PseudoReactionType::external_src
-      || !this->external_src_mom_energy_enabled) {
+  // Only external injection pseudo-reactions require any additional sources
+  if (this->type != PseudoReactionType::external_src) {
     return;
   }
   const auto species = state["species"][this->target_species];
-  const Field3D momentum_source = rate_calc_results.rate * get<BoutReal>(species["AA"])
-                                  * get<Field3D>(species["velocity"]);
-  const Field3D energy_source =
-      rate_calc_results.rate * (3. / 2) * get<Field3D>(species["temperature"]);
-  update_source<add<Field3D>>(state, this->target_species,
-                              ReactionDiagnosticType::momentum_src, momentum_source);
-  update_source<add<Field3D>>(state, this->target_species,
-                              ReactionDiagnosticType::energy_src, energy_source);
+
+  // Add external electron density source, if needed (sims with quasineutral ions)
+  if (!this->electron_species_for_ext_src.empty()) {
+    const auto electrons = state["species"][this->electron_species_for_ext_src];
+    const BoutReal electrons_per_ion =
+        -get<BoutReal>(species["charge"]) / get<BoutReal>(electrons["charge"]);
+    update_source<add<Field3D>>(state, this->electron_species_for_ext_src,
+                                ReactionDiagnosticType::density_src,
+                                electrons_per_ion * rate_calc_results.rate);
+  }
+
+  // Momentum and energy sources, if enabled
+  if (this->external_src_mom_energy_enabled) {
+    const Field3D momentum_source = rate_calc_results.rate * get<BoutReal>(species["AA"])
+                                    * get<Field3D>(species["velocity"]);
+    const Field3D energy_source =
+        rate_calc_results.rate * (3. / 2) * get<Field3D>(species["temperature"]);
+    update_source<add<Field3D>>(state, this->target_species,
+                                ReactionDiagnosticType::momentum_src, momentum_source);
+    update_source<add<Field3D>>(state, this->target_species,
+                                ReactionDiagnosticType::energy_src, energy_source);
+  }
 }
 
 } // namespace hermes

@@ -86,6 +86,12 @@ private:
   /// Species names extracted from the component list
   std::vector<std::string> all_species;
 
+  /// Electron species label used by pseudo-reactions
+  std::string electron_lbl;
+
+  /// Whether external injection needs to include an electron density source
+  bool include_electrons_in_ext_src{false};
+
   /// Map species to their respective groups
   std::map<std::string, PseudoReactionSpeciesGroup> species_groups;
   /// First-seen order of species groups to guarantee deterministic reaction ordering
@@ -106,7 +112,12 @@ private:
   /// Add species to their respective groups, rejecting duplicate entries in each category.
   void append_species_by_type(const SpeciesParser& species, SpeciesType type);
 
+  /// Inspect the simulation options and derive some settings
+  void derive_settings_from_sim_options();
+
+  /// Instantiate pseudo-reactions and set required state permissions
   void instantiate_reactions();
+
   /// Rebuild the cached definitions if a new species grouping has invalidated them.
   void populate_reaction_defs() const;
   void transform_impl(GuardedOptions& state) final;

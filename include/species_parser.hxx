@@ -26,7 +26,12 @@ inline bool isNeutralSpeciesType(SpeciesType type) {
 class SpeciesParser {
 
 public:
+  /// Canonical symbol for the electron species
+  static constexpr char electron_lbl[] = "e";
+
   static SpeciesType get_type(const std::string& species_str);
+  /// Test whether a name is a supported electron component label
+  static bool is_electron_name(const std::string& species_str);
   /**
    * @brief Construct a new SpeciesParser object by extracting the base species and charge
    * from a species string.

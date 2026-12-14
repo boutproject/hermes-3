@@ -1,5 +1,6 @@
 #include "reaction.hxx"
 
+#include <algorithm>
 #include <iomanip>
 #include <memory>
 #include <numeric>
@@ -57,6 +58,7 @@ Reaction::Reaction(std::string name, Options& options, bool use_standalone_confi
       this->parser->get_species(species_filter::heavy, species_filter::products);
   this->heavy_produced_names =
       this->parser->get_species(species_filter::heavy, species_filter::produced);
+  this->electron_names = this->parser->get_species(species_filter::electron);
 
   // Participation factors. All set to unity for now; could make
   // configurable in future.
@@ -316,7 +318,7 @@ void Reaction::transform_impl(GuardedOptions& state) {
   Field3D momentum_source, energy_source;
   for (const auto& [sp_name, pop_change_s] : this->parser->get_mom_energy_pop_changes()) {
     // No momentum, energy source for electrons due to pop change
-    if (sp_name.compare("e") == 0) {
+    if (std::ranges::find(this->electron_names, sp_name) != this->electron_names.end()) {
       continue;
     }
     momentum_source = 0.0;

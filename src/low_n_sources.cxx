@@ -1,6 +1,5 @@
 #include "low_n_sources.hxx"
 
-#include <algorithm>
 #include <string>
 
 #include <bout/boutexception.hxx>
@@ -35,16 +34,30 @@ void append_reaction_def_if_present(
 }
 
 /**
- * @brief Assemble the information needed to define a pseudo-reaction.
+ * @brief Test whether the reaction definitions include an external source
+ */
+bool external_source_enabled(const std::vector<hermes::LowNSources::ReactionDef>& defs) {
+  for (const auto& [first_species, second_species, reaction_type] : defs) {
+    if (reaction_type == PseudoReactionType::external_src) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * @brief Assemble the information needed to define a pseudo-reaction
  *
  * @param type The type of pseudo-reaction
  * @param species_group Group containing related ion, neutral, and molecule species. Some or all of
  * the species may be involved in the reaction.
+ * @param electron_lbl State label for electrons, which may or may not be produced or consumed by the reaction
  * @return PseudoReactionSpec The reaction specification
  */
 hermes::PseudoReactionSpec
 make_reaction_spec(PseudoReactionType type,
-                   const hermes::PseudoReactionSpeciesGroup& species_group) {
+                   const hermes::PseudoReactionSpeciesGroup& species_group,
+                   const std::string& electron_lbl) {
   hermes::PseudoReactionSpec spec;
   spec.type = type;
 
@@ -62,14 +75,14 @@ make_reaction_spec(PseudoReactionType type,
     return spec;
   }
   case PseudoReactionType::recombination:
-    spec.reaction_str =
-        fmt::format("{} + e -> {}", species_group.ion, species_group.neutral);
+    spec.reaction_str = fmt::format("{} + {} -> {}", species_group.ion, electron_lbl,
+                                    species_group.neutral);
     spec.target_species = species_group.neutral;
     spec.boost_species = species_group.molecule;
     return spec;
   case PseudoReactionType::ionization:
-    spec.reaction_str =
-        fmt::format("{} -> {} + e", species_group.neutral, species_group.ion);
+    spec.reaction_str = fmt::format("{} -> {} + {}", species_group.neutral,
+                                    species_group.ion, electron_lbl);
     spec.target_species = species_group.ion;
     spec.gate_species = species_group.neutral;
     return spec;
@@ -249,11 +262,66 @@ std::vector<LowNSources::ReactionDef> LowNSources::get_reaction_defs() const {
   return this->reaction_defs;
 }
 
+/**
+ * @brief Detect the label used for electrons and determine whether external injection should include electrons
+ *
+ * @details For sims with quasineutral ions, find the evolved electron species name to use in an external source
+ */
+void LowNSources::derive_settings_from_sim_options() {
+  // Loop over species looking for evolved electron species and quasineutral ions
+  this->electron_lbl.clear();
+  bool evolves_electron_density = false;
+  bool has_quasineutral_ion = false;
+  for (const auto& species_name : this->all_species) {
+    const SpeciesType species_type = SpeciesParser::get_type(species_name);
+    if (species_type == SpeciesType::electron && this->electron_lbl.empty()) {
+      this->electron_lbl = species_name;
+    }
+    const auto& species_options = this->options[species_name];
+    const std::string types = species_options.isSet("type")
+                                  ? species_options["type"].as<std::string>()
+                                  : species_name;
+    for (const auto& type : strsplit(types, ',')) {
+      const auto component_type = trim(type, " \t\r()");
+      if (species_name == this->electron_lbl && component_type == "evolve_density") {
+        evolves_electron_density = true;
+      }
+      if (isIonSpeciesType(species_type) && component_type == "quasineutral") {
+        has_quasineutral_ion = true;
+      }
+    }
+  }
+
+  // External electron source is needed if external injection is enabled and ions are quasineutral
+  this->include_electrons_in_ext_src =
+      has_quasineutral_ion && external_source_enabled(this->reaction_defs);
+
+  // External electron source requires evolve_density for electrons
+  if (this->include_electrons_in_ext_src && !evolves_electron_density) {
+    throw BoutException("LowNSources external ion injection with a quasineutral ion "
+                        "requires an electron species with evolve_density enabled");
+  }
+  if (this->electron_lbl.empty()) {
+    this->electron_lbl = SpeciesParser::electron_lbl;
+  }
+}
+
+/**
+ * @brief Instantiate pseudo-reactions and declare their state permissions
+ */
 void LowNSources::instantiate_reactions() {
+  populate_reaction_defs();
+
+  /*
+  Derive some settings from the options object, including
+   - the label to use for electrons
+   - whether external sources should add electrons
+  */
+  derive_settings_from_sim_options();
+
+  // Reset reaction list and options store
   this->reaction_options_store.clear();
   this->reactions.clear();
-
-  populate_reaction_defs();
   this->reaction_options_store.reserve(this->reaction_defs.size());
   this->reactions.reserve(this->reaction_defs.size());
 
@@ -265,7 +333,7 @@ void LowNSources::instantiate_reactions() {
   for (const auto& [species1, species2, type] : this->reaction_defs) {
     const auto& species =
         this->species_groups.at(SpeciesParser(species1).get_base_species());
-    PseudoReactionSpec spec = make_reaction_spec(type, species);
+    PseudoReactionSpec spec = make_reaction_spec(type, species, this->electron_lbl);
 
     // Settings required by the Reaction base class need to be in an Options object
     this->reaction_options_store.emplace_back(this->options.copy());
@@ -288,6 +356,13 @@ void LowNSources::instantiate_reactions() {
     spec.external_src_mom_energy_enabled = this->external_src_mom_energy_enabled;
     spec.strategy = this->strategy;
 
+    // If an electron source is needed (quasineutral sims), add it to the spec and set the necessary permissions
+    if (type == PseudoReactionType::external_src && this->include_electrons_in_ext_src) {
+      spec.electron_species_for_ext_src = this->electron_lbl;
+      setPermissions(readOnly(fmt::format("species:{}:charge", this->electron_lbl)));
+      setPermissions(readOnly(fmt::format("species:{}:charge", spec.target_species)));
+    }
+
     // Permissions
     // Read access to densities referenced in the reaction spec
     for (const auto& species_name :
@@ -303,11 +378,11 @@ void LowNSources::instantiate_reactions() {
       // Read access to heavy species masses
       setPermissions(readOnly(fmt::format("species:{}:AA", species_name)));
       /*
-      Momentum and energy sources are handled by Reaction::transform_impl in general.
-      This class only needs access to velocities and temperatures if
-        1. the pseudo-reaction is an external source
-        2. momentum and energy sources are enabled for external sources
-        3. the species in question is a 'reactant' in the external source reaction string
+      Momentum and energy sources are handled by Reaction::transform_impl in general. This class
+      only needs access to velocities and temperatures if
+        1. the species is consumed by the reaction (net negative population change) OR
+        2. the pseudo-reaction is an external source AND momentum and energy sources are enabled for
+           external sources
       */
       if (parser.pop_change(species_name) < 0
           || (type == PseudoReactionType::external_src
