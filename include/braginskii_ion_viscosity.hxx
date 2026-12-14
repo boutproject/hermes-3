@@ -75,10 +75,10 @@ private:
     Field3D bounce_factor;
     Field3D nu_star;
   };
-  bool
-      use_log_interpolation; ///< Use interpolation (Fci-only) in log space to preserve positivity?
-  bool precondition; ///< Apply viscosity preconditioner
 
+  bool precondition; ///< Apply viscosity preconditioner
+  std::map<std::string, bool>
+      all_use_log_interpolation; ///< Use interpolation (Fci-only) in log space to preserve positivity?
   bout::FieldMetricParallel Bxy, sqrtB; ///< Magnetic field variables
   Field3D Grad_par_logB;
   /// Store diagnostics for each species

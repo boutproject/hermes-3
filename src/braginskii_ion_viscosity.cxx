@@ -45,6 +45,19 @@ BraginskiiIonViscosity::BraginskiiIonViscosity(const std::string& name,
               readWrite("species:{non_electrons}:energy_source"),
               readWrite("fields:DivJextra"),
           }) {
+
+  for (const auto& kv : alloptions.getChildren()) {
+    auto& options = alloptions[kv.first];
+    if (kv.first == "e") {
+      continue; // Skip electrons -> only ions
+    }
+    const auto& species_name = kv.first;
+    all_use_log_interpolation[species_name] =
+        options["use_log_interpolation"]
+            .doc("Use interpolation (Fci-only) in log space to preserve positivity?")
+            .withDefault<bool>(false);
+  }
+
   auto& options = alloptions[name];
 
   auto coord = mesh->getCoordinates();
@@ -103,11 +116,6 @@ BraginskiiIonViscosity::BraginskiiIonViscosity(const std::string& name,
                         .withDefault<bool>(true);
 
   density_floor = options["density_floor"].doc("Minimum density floor").withDefault(1e-7);
-
-  use_log_interpolation =
-      options["use_log_interpolation"]
-          .doc("Use interpolation (Fci-only) in log space to preserve positivity?")
-          .withDefault<bool>(false);
 
   if (perpendicular) {
     // Read curvature vector
@@ -301,6 +309,7 @@ void BraginskiiIonViscosity::transform_impl(GuardedOptions& state) {
       }
 
       eta.applyBoundary("neumann");
+      const bool use_log_interpolation = all_use_log_interpolation[species_name];
       if (mesh->isFci() && use_log_interpolation) {
 
         // Dont communicate with slices, so not interpolated yet
