@@ -80,6 +80,8 @@ private:
   std::map<std::string, bool> all_diagnose;
 
   bool use_petsc_operator; ///< Use Petsc operators for parallel heat conduction?
+  std::map<std::string, bool>
+      all_use_log_interpolation; ///< Use interpolation (Fci-only) in log space to preserve positivity?
 
 #if BOUT_HAS_PETSC
   PetscOperators::Parallel

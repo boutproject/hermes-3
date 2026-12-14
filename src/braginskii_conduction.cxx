@@ -53,6 +53,11 @@ BraginskiiConduction::BraginskiiConduction(const std::string& name, Options& all
                              .doc("Save additional output diagnostics")
                              .withDefault<bool>(false);
 
+    all_use_log_interpolation[name] =
+        options["use_log_interpolation"]
+            .doc("Use interpolation (Fci-only) in log space to preserve positivity?")
+            .withDefault<bool>(false);
+
     BoutReal default_kappa; // default conductivity, changes depending on species
     switch (identifySpeciesType(name)) {
     case SpeciesType::ion:
@@ -349,11 +354,35 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
     // frequencies are valid in the guard cells (those set by reactions are only
     // calculated in the domain), so take the guard cells from the neighbouring
     // processors rather than from nu.
-    mesh->communicate(kappa_par);
+    const bool use_log_interpolation = all_use_log_interpolation[name];
+    if (mesh->isFci() && use_log_interpolation) {
+
+      // Dont communicate with slices, so not interpolated yet
+      mesh->communicate_no_slices(kappa_par);
+
+      constexpr BoutReal kappa_min = 1e-10; // Floored because log(0) is undefined
+      Field3D log_kappa = log(softFloor(kappa_par, kappa_min));
+
+      log_kappa.calcParallelSlices(); // Interpolate log_kappa
+
+      log_kappa.applyParallelBoundary(
+          "parallel_neumann_o2"); // linear in log = exponential in kappa
+
+      kappa_par.splitParallelSlices();
+      kappa_par.yup() = exp(log_kappa.yup());
+      kappa_par.ydown() = exp(log_kappa.ydown());
+
+    } else {
+      // Flux limiters might iterate over interior but not guard cells
+      // So set the BCs for kappa_par
+      kappa_par.applyBoundary("neumann");
+      mesh->communicate(kappa_par);
+    }
 
     // Fci does not work with mesh->iterateBndryLowerY(), so set the boundaries differently
     if (P.isFci()) {
-
+      // Floor because interpolation can yield negative values
+      kappa_par = softFloor(kappa_par, 1e-10);
       kappa_par.applyParallelBoundary("parallel_neumann_o1");
 
     } else {
