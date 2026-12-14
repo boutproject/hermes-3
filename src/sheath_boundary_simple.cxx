@@ -147,9 +147,10 @@ Field3D calculate_phi(GuardedOptions& allspecies, const bout::boundary::YBoundar
 
     // Note: Floor on nesheath is the same as on ion_sum so that the ratio is
     // 1 when both go to zero (implying a flow velocity of 1).
-    point.current(phi) = tesheath
-             * log(sqrt(tesheath / (Me * TWOPI)) * (1. - Ge) * floor(nesheath, 1e-5)
-                   / floor(point.current(ion_sum), 1e-5));
+    point.current(phi) =
+        tesheath
+        * log(sqrt(tesheath / (Me * TWOPI)) * (1. - Ge) * floor(nesheath, 1e-5)
+              / floor(point.current(ion_sum), 1e-5));
 
     // Add bias potential
     point.current(phi) += point.current(wall_potential);
@@ -164,21 +165,22 @@ Field3D calculate_phi(GuardedOptions& allspecies, const bout::boundary::YBoundar
 
 SheathBoundarySimple::SheathBoundarySimple(const std::string& name, Options& alloptions,
                                            [[maybe_unused]] Solver* solver)
-    : NamedComponent(name, {
-                               readIfSet("species:e:AA"),
-                               writeBoundaryFinal("species:e:{e_boundary}"),
-                               readWrite("species:e:energy_source"),
-                               readWrite("species:e:energy_flow_ylow"),
-                               writeBoundaryFinalIfSet("species:e:{e_optional}"),
-                               writeBoundaryReadInteriorIfSet("species:e:pressure"),
-                               readIfSet("species:{all_species}:charge"),
-                               readOnly("species:{ions}:AA"),
-                               readWrite("species:{ions}:energy_source"),
-                               readWrite("species:{ions}:energy_flow_ylow"),
-                               writeBoundaryFinal("species:{ions}:{ion_boundary}"),
-                               writeBoundaryReadInteriorIfSet("species:{ions}:pressure"),
-                               writeBoundaryFinalIfSet("species:{ions}:{ion_optional}"),
-                           }),
+    : NamedComponent(name,
+                     {
+                         readIfSet("species:e:AA"),
+                         writeBoundaryFinal("species:e:{e_boundary}"),
+                         readWrite("species:e:energy_source"),
+                         readWrite("species:e:energy_flow_ylow"),
+                         writeBoundaryFinalIfSet("species:e:{e_optional}"),
+                         writeBoundaryReadInteriorIfSet("species:e:pressure"),
+                         readIfSet("species:{all_species}:charge"),
+                         readOnly("species:{ions}:AA"),
+                         readWrite("species:{ions}:energy_source"),
+                         readWrite("species:{ions}:energy_flow_ylow"),
+                         writeBoundaryFinal("species:{ions}:{ion_boundary}"),
+                         writeBoundaryReadInteriorIfSet("species:{ions}:pressure"),
+                         writeBoundaryFinalIfSet("species:{ions}:{ion_optional}"),
+                     }),
       ybndry(bout::globals::mesh->getCoordinates()->getYBoundary(&alloptions[name])) {
 
   Options& options = alloptions[name];
@@ -342,10 +344,12 @@ void SheathBoundarySimple::transform_impl(GuardedOptions& state) {
     point.next(phi) = limitFree(point, phi, hermes::SheathLimitMode::linear);
 
     const BoutReal nesheath = 0.5 * (point.next(Ne) + point.current(Ne));
-    const BoutReal tesheath = 0.5 * (point.next(Te) + point.current(Te)); // electron temperature
+    const BoutReal tesheath =
+        0.5 * (point.next(Te) + point.current(Te)); // electron temperature
     const BoutReal phi_wall = point.current(wall_potential);
     // Electron saturation at phi = phi_wall
-    const BoutReal phisheath = floor(0.5 * (point.next(phi) + point.current(phi)), phi_wall);
+    const BoutReal phisheath =
+        floor(0.5 * (point.next(phi) + point.current(phi)), phi_wall);
 
     // Electron velocity into sheath (< 0)
     // Equal to Bohm for single ions and no currents
@@ -365,8 +369,8 @@ void SheathBoundarySimple::transform_impl(GuardedOptions& state) {
     point.next(NVe) = 2 * Me * nesheath * vesheath_flow - point.current(NVe);
 
     // Cross-sectional area in XZ plane and cell volume
-    const auto& da =
-        point.current(point.is_lower() ? coord->cell_area_ylow() : coord->cell_area_yhigh());
+    const auto& da = point.current(point.is_lower() ? coord->cell_area_ylow()
+                                                    : coord->cell_area_yhigh());
     const auto& da_dv = point.current(point.is_lower() ? da_dv_m : da_dv_p);
 
     // Get power and energy source
@@ -376,7 +380,7 @@ void SheathBoundarySimple::transform_impl(GuardedOptions& state) {
 
     // Total heat flux for diagnostic purposes
     const BoutReal q_no_flow = gamma_e * tesheath * nesheath * vesheath_flow; // [Wm^-2]
-    point.current(hflux_e) -= point.dir() * q_no_flow * da_dv;                            // [Wm^-3]
+    point.current(hflux_e) -= point.dir() * q_no_flow * da_dv;                // [Wm^-3]
     // lower Y: sheath boundary power placed in final domain cell
     // upper Y: sheath boundary power placed in ylow side of inner guard cell
     const auto i_power = point.is_lower() ? 1 : 0;
@@ -483,40 +487,42 @@ void SheathBoundarySimple::transform_impl(GuardedOptions& state) {
       const BoutReal tisheath = floor(0.5 * (point.next(Ti) + point.current(Ti)), 1e-5);
 
       // Ion speed into sheath
-      const BoutReal C_i = sqrt(((sheath_ion_polytropic * tisheath) + (Zi * tesheath)) / Mi);
+      const BoutReal C_i =
+          sqrt(((sheath_ion_polytropic * tisheath) + (Zi * tesheath)) / Mi);
 
       // Negative -> into sheath
-      const BoutReal visheath =
-          point.is_lower() ? std::min(point.current(Vi), -C_i) : std::max(point.current(Vi), C_i);
+      const BoutReal visheath = point.is_lower() ? std::min(point.current(Vi), -C_i)
+                                                 : std::max(point.current(Vi), C_i);
       const BoutReal visheath_flow = no_flow ? 0.0 : visheath;
 
       // Note: Here this is negative because visheath < 0
-      const BoutReal q =
-          (gamma_i * tisheath * nisheath * visheath)
-          // Take into account the flow of energy due to fluid flow
-          // This is additional energy flux through the sheath
-          - (((2.5 * tisheath) + (0.5 * Mi * SQ(visheath_flow))) * nisheath * visheath_flow);
+      const BoutReal q = (gamma_i * tisheath * nisheath * visheath)
+                         // Take into account the flow of energy due to fluid flow
+                         // This is additional energy flux through the sheath
+                         - (((2.5 * tisheath) + (0.5 * Mi * SQ(visheath_flow))) * nisheath
+                            * visheath_flow);
 
       // Set boundary conditions on flows
       point.next(Vi) = 2. * visheath_flow - point.current(Vi);
       point.next(NVi) = 2. * Mi * nisheath * visheath_flow - point.current(NVi);
 
       // Cross-sectional area in XZ plane and cell volume
-      const auto& da =
-          point.current(point.is_lower() ? coord->cell_area_ylow() : coord->cell_area_yhigh());
+      const auto& da = point.current(point.is_lower() ? coord->cell_area_ylow()
+                                                      : coord->cell_area_yhigh());
       const auto& da_dv = point.current(point.is_lower() ? da_dv_m : da_dv_p);
 
       // Get power and energy source
-      const BoutReal heatflow = q * da;                          // [W]
+      const BoutReal heatflow = q * da;                                      // [W]
       const BoutReal power = heatflow / point.current(coord->cell_volume()); // [Wm^-3]
       ASSERT2(std::isfinite(power));
       point.current(energy_source) -= point.dir() * power;
       // Diagnostics only
-      point.current(particle_source) -= point.dir() * nisheath * visheath_flow * da_dv; // [m^-3s^-1]
+      point.current(particle_source) -=
+          point.dir() * nisheath * visheath_flow * da_dv; // [m^-3s^-1]
 
       // Total heat flux for diagnostic purposes
       const BoutReal q_no_flow = gamma_i * tisheath * nisheath * visheath_flow; // [Wm^-2]
-      point.current(hflux_i) -= point.dir() * q_no_flow * da_dv;                            // [Wm^-3]
+      point.current(hflux_i) -= point.dir() * q_no_flow * da_dv;                // [Wm^-3]
       // lower Y: sheath boundary power placed in final domain cell
       // upper Y: sheath boundary power placed in ylow side of inner guard cell
       const auto i_power = point.is_lower() ? 1 : 0;
