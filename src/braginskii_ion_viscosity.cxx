@@ -48,10 +48,14 @@ BraginskiiIonViscosity::BraginskiiIonViscosity(const std::string& name,
 
   for (const auto& kv : alloptions.getChildren()) {
     auto& options = alloptions[kv.first];
-    if (kv.first == "e") {
-      continue; // Skip electrons -> only ions
+
+    if (options.isValue() || !options.isSet("type")
+        || (options["type"].as<std::string>().find("evolve_momentum")
+            == std::string::npos)) {
+      continue;
     }
-    const auto& species_name = kv.first;
+
+    const std::string& species_name = kv.first;
     all_use_log_interpolation[species_name] =
         options["use_log_interpolation"]
             .doc("Use interpolation (Fci-only) in log space to preserve positivity?")

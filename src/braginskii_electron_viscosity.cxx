@@ -38,8 +38,9 @@ BraginskiiElectronViscosity::BraginskiiElectronViscosity(const std::string& name
                              .doc("Allow viscosity to act at the sheath??")
                              .withDefault<bool>(true);
 
+  // Read from the electrons
   use_log_interpolation =
-      options["use_log_interpolation"]
+      alloptions["e"]["use_log_interpolation"]
           .doc("Use interpolation (Fci-only) in log space to preserve positivity?")
           .withDefault<bool>(false);
 

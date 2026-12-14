@@ -36,7 +36,7 @@ for use_log in log_interpolation:
         results[var] = {"l2": [], "inf": []}
 
     for ny in nylist:
-        args = f"mesh:file={gridname(ny)} nout={nout} timestep={timestep} braginskii_ion_viscosity:use_log_interpolation={use_log}"
+        args = f"mesh:file={gridname(ny)} nout={nout} timestep={timestep} h+:use_log_interpolation={use_log}"
 
         print("Running with " + args)
 
