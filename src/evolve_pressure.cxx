@@ -254,18 +254,20 @@ void EvolvePressure::transform_impl(GuardedOptions& state) {
   Field3DParallel Pfloor = floor(P, 0.0);
   T = Pfloor / softFloor(N, density_floor);
   if (mesh->isFci() && use_log_interpolation) {
+    // Interpolate T itself instead of taking the slices from P/N
     // Fci is special here. Parallel slices of T are the ratio of slices of P / slices of N
     // These are to fields that are interpolated. It can swing this similar to
     // T_max_swing = P_overshoot / N_undershoot
     // It is probably safer to interpolate T itself, and then calculate the parallel slices
     // We use the same trick as for conduction and viscosity.
 
-    Field3D logT = log(softFloor(Field3D{T}, 1e-10));
-    logT.calcParallelSlices();
-    logT.applyParallelBoundary("parallel_neumann_o1");
-
-    T.yup() = exp(logT.yup());
-    T.ydown() = exp(logT.ydown());
+    const BoutReal T_min = 1e-10;
+    Field3D Tc =
+        use_log_interpolation ? log(softFloor(T.asField3D(), T_min)) : T.asField3D();
+    Tc.calcParallelSlices();
+    Tc.applyParallelBoundary("parallel_neumann_o1"); // sheath BCs overwrite this later
+    T.yup() = use_log_interpolation ? exp(Tc.yup()) : softFloor(Tc.yup(), T_min);
+    T.ydown() = use_log_interpolation ? exp(Tc.ydown()) : softFloor(Tc.ydown(), T_min);
   }
   Pfloor = N * T; // Ensure consistency
 
