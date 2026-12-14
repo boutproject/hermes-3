@@ -357,6 +357,7 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
     const bool use_log_interpolation = all_use_log_interpolation[name];
     if (mesh->isFci() && use_log_interpolation) {
 
+      kappa_par.applyBoundary("neumann");
       // Dont communicate with slices, so not interpolated yet
       mesh->communicate_no_slices(kappa_par);
 
