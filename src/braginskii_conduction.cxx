@@ -382,7 +382,9 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
     // Fci does not work with mesh->iterateBndryLowerY(), so set the boundaries differently
     if (P.isFci()) {
       // Floor because interpolation can yield negative values
-      kappa_par = softFloor(kappa_par, 1e-10);
+      kappa_par.yup() = softFloor(kappa_par.yup(), 1e-10);
+      kappa_par.ydown() = softFloor(kappa_par.ydown(), 1e-10);
+
       kappa_par.applyParallelBoundary("parallel_neumann_o1");
 
     } else {
