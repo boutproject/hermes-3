@@ -16,6 +16,7 @@ length_xpt = 10   # Length from midplane to X-point [m]
 
 # Parallel grid spacing
 dy = length / ny
+J = 1
 
 # Calculate where the source ends in grid index
 y_xpt = 2pi * length_xpt / length
@@ -30,11 +31,10 @@ ixseps2 = -1
 #  - electron_force_balance after collisions, so the electric field includes forces
 #    on the electrons
 components = (d+, e,
-              collisions,
+              braginskii_collisions,
               sheath_boundary_simple,
               electron_force_balance)
 
-loadmetric = false        # Use Rxy, Bpxy etc?
 normalise_metric = true  # Normalise the input metric?
 
 Nnorm = 1e19

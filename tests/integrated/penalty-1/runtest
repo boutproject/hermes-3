@@ -1,82 +1,244 @@
 #!/usr/bin/env python3
 
-import pickle
+from __future__ import annotations
 
-import matplotlib.pyplot as plt
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+
 import numpy as np
-from boutdata import collect
-from boututils.run_wrapper import launch, shell
-
-# Link to the executable
-shell("ln -s ../../../hermes-3 hermes-3")
+from boutdata.collect import collect
+from penalty_common.helpers import get_pyplot, run_to_steady_state
 
 
-def replace_guards(var1d):
-    """
-    Replace the two guard cells on each side with one point at the boundary
-    """
-    var1d[1] = 0.5 * (var1d[1] + var1d[2])
-    var1d[-2] = 0.5 * (var1d[-2] + var1d[-3])
-    return var1d[1:-1]
+def find_repo_root(start: Path) -> Path:
+    for candidate in (start.resolve(), *start.resolve().parents):
+        if (candidate / "CMakeLists.txt").is_file() and (
+            candidate / "tests" / "integrated" / "penalty_common" / "helpers.py"
+        ).is_file():
+            return candidate
+    raise RuntimeError(f"Could not locate the repo root from {start}")
 
 
-nys = [10, 20, 40, 80, 160, 320, 640, 1280]
-paths = ["sheath", "penalty"]
-recalculate = True
+REPO_ROOT = find_repo_root(Path(__file__).resolve().parent)
+sys.path.insert(0, str(REPO_ROOT / "tests" / "integrated"))
 
-if recalculate:
-    vals = {path: [] for path in paths}
 
-    for ny in nys:
-        nproc = 1
-        if ny > 10:
-            nproc = 2
-        if nproc > 40:
-            nproc = 4
-        for path in paths:
-            # Launch using MPI
-            s, out = launch(f"./hermes-3 mesh:ny={ny} -d {path}", nproc=2, pipe=True)
+CI_RESOLUTIONS = (40, 160)
+SLOW_RESOLUTIONS = (10, 20, 40, 80, 160, 320, 640, 1280)
+CASE_NAMES = ("sheath", "penalty")
+RESULTS_PATH = Path("penalty-1-results.json")
+PLOT_PATH = Path("penalty-1-upstream-density.png")
 
-            # Save output to log file
-            with open(f"run.log.{ny}.{path}", "w") as f:
-                f.write(out)
 
-            dy = collect("dy", path=path, info=False).squeeze()
-            position = 0.5 * dy
-            position[1:] += 0.5 * dy[:-1]
-            position = np.cumsum(np.concatenate(([0], position, [0.5 * dy[-1]])))
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run the penalty-1 sheath/penalty comparison to steady state"
+    )
+    parser.add_argument(
+        "--slow",
+        action="store_true",
+        help="Run the full legacy ny sweep instead of the CI subset",
+    )
+    parser.add_argument(
+        "--nproc",
+        type=int,
+        default=1,
+        help="MPI processes to use for each Hermes run",
+    )
+    parser.add_argument(
+        "--cases",
+        nargs="+",
+        choices=CASE_NAMES,
+        default=CASE_NAMES,
+        help="Subset of cases to run",
+    )
+    parser.add_argument(
+        "--resolutions",
+        nargs="+",
+        type=int,
+        help="Override the default resolution sweep",
+    )
+    parser.add_argument(
+        "--ss-rtol",
+        type=float,
+        default=1.0e-6,
+        help="Steady-state relative tolerance passed to the helper",
+    )
+    parser.add_argument(
+        "--max-cycles",
+        type=int,
+        default=8,
+        help="Maximum steady-state restart cycles",
+    )
+    parser.add_argument(
+        "--cycle-nout",
+        type=int,
+        help="Override nout for each steady-state cycle",
+    )
+    parser.add_argument(
+        "--cycle-timestep",
+        type=float,
+        help="Override timestep for each steady-state cycle",
+    )
+    return parser.parse_args()
 
-            n = replace_guards(
-                collect("Nd+", path=path, tind=-1, yguards=True, info=False).squeeze()
-            )
-            plt.plot(position, n, label=f"{ny} {path}")
 
-            vals[path].append(n[0])
+def replace_guards(var1d) -> np.ndarray:
+    values = np.asarray(var1d, dtype=float).copy()
+    values[1] = 0.5 * (values[1] + values[2])
+    values[-2] = 0.5 * (values[-2] + values[-3])
+    return values[1:-1]
 
-    with open("penalty-1.pkg", "wb") as f:
-        pickle.dump(vals, f)
 
+def upstream_density(case_dir: Path) -> float:
+    density = collect("Nd+", path=str(case_dir), tind=-1, yguards=True, info=False)
+    return float(replace_guards(np.asarray(density).squeeze())[0])
+
+
+def prepare_case(template_root: Path, work_root: Path, case_name: str, ny: int) -> Path:
+    case_dir = work_root / f"{case_name}-ny{ny}"
+    if case_dir.exists():
+        shutil.rmtree(case_dir)
+    case_dir.mkdir(parents=True)
+    shutil.copy2(template_root / case_name / "BOUT.inp", case_dir / "BOUT.inp")
+    return case_dir
+
+
+def run_case(
+    template_root: Path,
+    work_root: Path,
+    case_name: str,
+    ny: int,
+    nproc: int,
+    ss_rtol: float,
+    max_cycles: int,
+    cycle_nout: int | None,
+    cycle_timestep: float | None,
+):
+    case_dir = prepare_case(template_root, work_root, case_name, ny)
+    extra_args = [f"mesh:ny={ny}"]
+    if cycle_nout is not None:
+        extra_args.append(f"nout={cycle_nout}")
+    if cycle_timestep is not None:
+        extra_args.append(f"timestep={cycle_timestep}")
+    result = run_to_steady_state(
+        case_dir,
+        args=" ".join(extra_args),
+        nproc=nproc,
+        ss_rtol=ss_rtol,
+        max_cycles=max_cycles,
+    )
+    density = upstream_density(case_dir)
+    max_residual = max(result.residuals.values()) if result.residuals else 0.0
+    if not np.isfinite(density) or density <= 0.0:
+        raise AssertionError(
+            f"{case_name} at ny={ny} produced a non-physical upstream density: {density}"
+        )
+    return {
+        "case_dir": str(case_dir),
+        "cycles": result.cycles,
+        "upstream_density": density,
+        "max_residual": max_residual,
+        "residuals": result.residuals,
+        "log_files": [str(path) for path in result.log_files],
+    }
+
+
+def maybe_plot(resolutions, sheath_values, penalty_values, differences) -> None:
+    plt = get_pyplot()
+    if plt is None:
+        return
+
+    plt.figure()
+    plt.plot(resolutions, sheath_values, "-o", label="sheath")
+    plt.plot(resolutions, penalty_values, "-o", label="penalty")
+    plt.plot(resolutions, differences, "-o", label="|sheath - penalty|")
+    plt.xscale("log")
+    plt.yscale("log")
+    plt.xlabel("ny")
+    plt.ylabel("Upstream density")
     plt.legend()
+    plt.tight_layout()
+    plt.savefig(PLOT_PATH)
 
-    plt.savefig("penalty-1.pdf")
-    plt.show()
-else:
-    with open("penalty-1.pkg", "rb") as f:
-        vals = pickle.load(f)
 
-print(vals)
+def main() -> int:
+    args = parse_args()
+    resolutions = (
+        tuple(args.resolutions)
+        if args.resolutions
+        else (SLOW_RESOLUTIONS if args.slow else CI_RESOLUTIONS)
+    )
+    cases = tuple(args.cases)
 
-for path in vals:
-    plt.plot(nys, vals[path], label=path)
+    template_root = REPO_ROOT / "tests" / "integrated" / "penalty-1"
+    work_root = Path("runs") / ("slow" if args.slow else "ci")
+    work_root.mkdir(parents=True, exist_ok=True)
 
-plt.legend()
-plt.show()
+    results = {
+        "mode": "slow" if args.slow else "ci",
+        "nproc": args.nproc,
+        "ss_rtol": args.ss_rtol,
+        "max_cycles": args.max_cycles,
+        "cycle_nout": args.cycle_nout,
+        "cycle_timestep": args.cycle_timestep,
+        "resolutions": list(resolutions),
+        "cases": {case_name: {} for case_name in cases},
+    }
 
-diff = abs(np.array(vals["sheath"]) - np.array(vals["penalty"]))
+    for ny in resolutions:
+        for case_name in cases:
+            results["cases"][case_name][str(ny)] = run_case(
+                template_root,
+                work_root,
+                case_name,
+                ny,
+                args.nproc,
+                args.ss_rtol,
+                args.max_cycles,
+                args.cycle_nout,
+                args.cycle_timestep,
+            )
 
-plt.plot(nys, diff, "-o")
-plt.xscale("log")
-plt.yscale("log")
-plt.xlabel("Number of cells")
-plt.ylabel("Difference in Upstream density")
-plt.show()
+    if cases != CASE_NAMES:
+        RESULTS_PATH.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
+        print(json.dumps(results, indent=2))
+        return 0
+
+    sheath_values = [
+        results["cases"]["sheath"][str(ny)]["upstream_density"] for ny in resolutions
+    ]
+    penalty_values = [
+        results["cases"]["penalty"][str(ny)]["upstream_density"] for ny in resolutions
+    ]
+    differences = [
+        abs(sheath_value - penalty_value)
+        for sheath_value, penalty_value in zip(sheath_values, penalty_values)
+    ]
+
+    if differences[-1] > differences[0]:
+        raise AssertionError(
+            "Upstream density difference did not improve between the coarsest and "
+            "finest requested resolutions"
+        )
+
+    results["differences"] = [
+        {
+            "ny": ny,
+            "absolute": difference,
+            "relative_to_sheath": difference / sheath_value,
+        }
+        for ny, difference, sheath_value in zip(resolutions, differences, sheath_values)
+    ]
+
+    RESULTS_PATH.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
+    maybe_plot(resolutions, sheath_values, penalty_values, differences)
+    print(json.dumps(results["differences"], indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
