@@ -1423,7 +1423,7 @@ Operators
 .. _subsubsec-fci-exb:
 
 E x B advection
-^^^^^^^^^^^^^^^
+```````````````
 
 All components advect with the E x B drift through one function,
 ``Div_n_bxGrad_f_B_XPPM(n, phi)``, which on FCI meshes computes
