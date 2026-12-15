@@ -22,7 +22,9 @@
 #include "../include/permissions.hxx"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
+#include <vector>
 
 using bout::globals::mesh;
 
@@ -302,10 +304,79 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
                                   .withDefault<std::string>("afn");
 
   if (precondition) {
-    inv = Laplacian::create(&options["precon_laplace"]);
+    // The (n, p) block is inverted through its pressure Schur complement. In
+    // the Picard model, with D f = Div(Dnn Grad_perp f), it is
+    //   I - (10/3) gamma D + (5/3) phi_n gamma^2 D D
+    // The linear term is the enthalpy carried by the diffusive flow (pressure
+    // diffusion, 5/3) plus heat conduction (5/3; 0 without neutral_conduction).
+    // The gamma^2 term is the density change from the diffusive particle flux
+    // altering T = Pn / Nn and so the conductive heat flux; phi_n, the slope of
+    // the soft density floor, removes it where Nn is floored.
+    precon_schur =
+        options["precon_schur"]
+            .doc("Approximation of the neutral pressure Schur complement, in powers of "
+                 "the CVODE gamma: linear (pressure diffusion and heat conduction, with "
+                 "advection of the perturbation by the diffusive flow and its "
+                 "divergence; one radial solve per toroidal mode) or quadratic (adds "
+                 "the gamma^2 coupling of the diffusive particle flux to conduction "
+                 "through T = Pn / Nn, which vanishes where Nn is floored; drops the "
+                 "advection terms; two factored solves). See the manual")
+            .withDefault<std::string>("linear");
+    if (precon_schur != "linear" and precon_schur != "quadratic") {
+      throw BoutException("{}: precon_schur must be linear or quadratic, got '{}'", name,
+                          precon_schur);
+    }
+    precon_momentum = options["precon_momentum"]
+                          .doc("Also invert the cross-field viscosity of the parallel "
+                               "momentum, with either precon_schur?")
+                          .withDefault<bool>(false);
+    if (precon_momentum and !neutral_viscosity) {
+      // With no cross-field viscosity the solve inverts an operator absent from
+      // the model, and slows convergence (2-5 times in tests)
+      output_warn.write("{}: precon_momentum ignored because neutral_viscosity = "
+                        "false\n",
+                        name);
+      precon_momentum = false;
+    }
 
-    inv->setInnerBoundaryFlags(INVERT_DC_GRAD | INVERT_AC_GRAD);
-    inv->setOuterBoundaryFlags(INVERT_DC_GRAD | INVERT_AC_GRAD);
+    bool use_laplacexy = false;
+    if (precon_schur == "quadratic") {
+      precon_solver =
+          options["precon_solver"]
+              .doc("Solver for the quadratic form's factors and momentum solve: "
+                   "radial (BOUT++ Laplacian per toroidal mode, options in "
+                   "precon_laplace; 2D and 3D) or laplacexy (LaplaceXY in x and y, "
+                   "options in precon_laplacexy; acts on the toroidal average only, so "
+                   "for 2D cases with MZ = 1)")
+              .withDefault<std::string>("radial");
+      if (precon_solver != "radial" and precon_solver != "laplacexy") {
+        throw BoutException("{}: precon_solver must be radial or laplacexy, got '{}'",
+                            name, precon_solver);
+      }
+      use_laplacexy = precon_solver == "laplacexy";
+    }
+
+    if (use_laplacexy) {
+      if (mesh->LocalNz > 1) {
+        output_warn.write("{}: precon_solver = laplacexy preconditions only the "
+                          "toroidal average; use radial when MZ > 1\n",
+                          name);
+      }
+      Options& lxy_options = options["precon_laplacexy"];
+      if (!lxy_options["direct"].isSet()) {
+        lxy_options["direct"] = true; // LU by MUMPS
+      }
+      const int nfactors =
+          preconPressureFactors() + (precon_momentum and evolve_momentum);
+      for (int i = 0; i < nfactors; i++) {
+        precon_factors.push_back({{}, {}, {}, LaplaceXY::create(mesh, &lxy_options)});
+      }
+    } else {
+      inv = Laplacian::create(&options["precon_laplace"]);
+
+      inv->setInnerBoundaryFlags(INVERT_DC_GRAD | INVERT_AC_GRAD);
+      inv->setOuterBoundaryFlags(INVERT_DC_GRAD | INVERT_AC_GRAD);
+    }
   }
 
   // Optionally output time derivatives
@@ -1462,50 +1533,95 @@ void NeutralMixed::outputVars(Options& state) {
   }
 }
 
-void NeutralMixed::precon([[maybe_unused]] const Options& state, BoutReal gamma) {
+namespace {
+/// Copy of `a` whose guard cells at every x and y boundary are minus the
+/// interior value, so the face value (a_i + a_g)/2, and so every flux
+/// through the boundary, is zero
+Field3D zeroFluxCoef(Field3D a) {
+  mesh->communicate(a);
+  for (int j = 0; j < mesh->LocalNy; j++) {
+    for (int k = 0; k < mesh->LocalNz; k++) {
+      if (mesh->firstX()) {
+        a(mesh->xstart - 1, j, k) = -a(mesh->xstart, j, k);
+      }
+      if (mesh->lastX()) {
+        a(mesh->xend + 1, j, k) = -a(mesh->xend, j, k);
+      }
+    }
+  }
+  for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
+    for (int k = 0; k < mesh->LocalNz; k++) {
+      a(r.ind, mesh->ystart - 1, k) = -a(r.ind, mesh->ystart, k);
+    }
+  }
+  for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
+    for (int k = 0; k < mesh->LocalNz; k++) {
+      a(r.ind, mesh->yend + 1, k) = -a(r.ind, mesh->yend, k);
+    }
+  }
+  return a;
+}
+
+/// Copy of `a` with Neumann guard cells, for a Laplacian coefficient
+Field3D neumannCoef(Field3D a) {
+  mesh->communicate(a);
+  a.applyBoundary("neumann");
+  return a;
+}
+} // namespace
+
+void NeutralMixed::precon(const Options& state, BoutReal gamma) {
   if (!precondition) {
     return;
   }
 
-  const std::string bndry =
-      "neumann"; // Previously Dirichlet was used here, but Neumann performs better
-  const BoutReal schur_factor = neutral_conduction ? 10. / 3 : 5. / 3;
+  if (precon_schur == "quadratic") {
+    preconQuadratic(get<BoutReal>(state["time"]), gamma);
+  } else {
+    // linear: the pressure Schur complement to first order in gamma, from
+    // boutproject/hermes-3 PR 687. Pressure diffusion (5/3) and heat conduction
+    // (5/3), with advection of the perturbation by the diffusive flow
+    // (Grad(log Pn) . Grad) and the divergence of that flow
+    const std::string bndry =
+        "neumann"; // Previously Dirichlet was used here, but Neumann performs better
+    const BoutReal schur_factor = neutral_conduction ? 10. / 3 : 5. / 3;
 
-  // First matrix
-  //   ( I   0)
-  //   (-LE  I)
+    // First matrix
+    //   ( I   0)
+    //   (-LE  I)
 
-  Field3D DTdtN = Dnn * Tn * ddt(Nn);
-  mesh->communicate(DTdtN);
-  DTdtN.applyBoundary(bndry);
+    Field3D DTdtN = Dnn * Tn * ddt(Nn);
+    mesh->communicate(DTdtN);
+    DTdtN.applyBoundary(bndry);
 
-  ddt(Pn) -= (gamma * 5. / 3) * FV::Div_a_Grad_perp(DTdtN, logPnlim);
+    ddt(Pn) -= (gamma * 5. / 3) * FV::Div_a_Grad_perp(DTdtN, logPnlim);
 
-  // Second matrix: Invert Pshur
-  //   (E^-1   0  )
-  //   ( 0    P^-1)
-  //
-  // d Laplace_perp(x) + a x + (1/c1)Grad(c2) dot Grad_perp(x) = b
-  inv->setCoefA(1 - gamma * FV::Div_a_Grad_perp(Dnn, logPnlim));
-  inv->setCoefC1(-1. / ((gamma * 5. / 3) * Dnn));
-  inv->setCoefC2(logPnlim);
-  inv->setCoefD(-gamma * schur_factor * Dnn);
+    // Second matrix: Invert Pshur
+    //   (E^-1   0  )
+    //   ( 0    P^-1)
+    //
+    // d Laplace_perp(x) + a x + (1/c1)Grad(c2) dot Grad_perp(x) = b
+    inv->setCoefA(1 - gamma * FV::Div_a_Grad_perp(Dnn, logPnlim));
+    inv->setCoefC1(-1. / ((gamma * 5. / 3) * Dnn));
+    inv->setCoefC2(logPnlim);
+    inv->setCoefD(-gamma * schur_factor * Dnn);
 
-  // inv->setInnerBoundaryFlags(INVERT_DC_GRAD);
-  // inv->setOuterBoundaryFlags(INVERT_DC_GRAD);
+    ddt(Pn) = inv->solve(ddt(Pn));
+    mesh->communicate(ddt(Pn));
+    ddt(Pn).applyBoundary(bndry);
 
-  ddt(Pn) = inv->solve(ddt(Pn));
-  mesh->communicate(ddt(Pn));
-  ddt(Pn).applyBoundary(bndry);
+    // Third matrix: update Nn and NVn equations
+    // ( I   E^-1U )
+    // ( 0     I   )
 
-  // Third matrix: update Nn and NVn equations
-  // ( I   E^-1U )
-  // ( 0     I   )
+    ddt(Nn) += gamma * FV::Div_a_Grad_perp(DnnNn / Pnlim, ddt(Pn));
 
-  ddt(Nn) += gamma * FV::Div_a_Grad_perp(DnnNn / Pnlim, ddt(Pn));
-
-  if (evolve_momentum) {
-    ddt(NVn) += gamma * FV::Div_a_Grad_perp(DnnNVn / Pnlim, ddt(Pn));
+    if (evolve_momentum) {
+      ddt(NVn) += gamma * FV::Div_a_Grad_perp(DnnNVn / Pnlim, ddt(Pn));
+      if (precon_momentum) {
+        ddt(NVn) = preconMomentumRadial(ddt(NVn), gamma);
+      }
+    }
   }
 
   for (auto& i : Nn.getRegion("RGN_NOBNDRY")) {
@@ -1519,4 +1635,129 @@ void NeutralMixed::precon([[maybe_unused]] const Options& state, BoutReal gamma)
       throw BoutException("Precon ddt(NV{}) non-finite at {}\n", name, i);
     }
   }
+}
+
+Field3D NeutralMixed::preconMomentumRadial(const Field3D& r, BoutReal gamma) {
+  // (Nn + Div(A Grad_perp)) w = r, A = -gamma Dnn Nn, per toroidal mode; z = Nn w
+  const Field3D A = neumannCoef((-gamma) * DnnNn);
+  inv->setCoefA(Nnlim);
+  inv->setCoefD(A);
+  inv->setCoefC1(1.0);
+  inv->setCoefC2(A);
+  Field3D w = inv->solve(r);
+  mesh->communicate(w);
+  return w * Nnlim;
+}
+
+void NeutralMixed::preconQuadraticCoefs(BoutReal gamma) {
+  // The pressure Schur complement (see the constructor), with D f =
+  // Div(Dnn Grad_perp f), kept to second order in gamma:
+  //   I - (10/3) gamma D + (5/3) phi_n gamma^2 D D
+  //   10/3 = pressure diffusion (enthalpy carried by the diffusive flow, 5/3)
+  //          + heat conduction (5/3)
+  //   gamma^2: the diffusive particle flux changes Nn, so T = Pn / Nnlim and
+  //          the conductive heat flux; phi_n = 1 - exp(-n / density_floor) is
+  //          the slope of the soft density floor Nnlim
+  // It is approximated by the two factors
+  //   (I - a gamma D)(I - b gamma D),  a + b = 10/3,  ab = (5/3) phi_n,
+  // per cell: a, b = (5 +- sqrt(10)) / 3 where n is well above the floor,
+  // a = 10/3, b = 0 where n is floored. The factoring is exact for constant
+  // coefficients. Advection by the diffusive flow is dropped.
+  // Without neutral_conduction the pressure Schur complement is
+  // I - (5/3) gamma D: one factor.
+  std::vector<Field3D> factor_coef;
+  if (neutral_conduction) {
+    Field3D af{emptyFrom(Nn)}, bf{emptyFrom(Nn)};
+    BOUT_FOR(i, Nn.getRegion("RGN_ALL")) {
+      const BoutReal phi = 1.0 - std::exp(-std::max(Nn[i], 0.0) / density_floor);
+      const BoutReal q = std::sqrt(std::max(25.0 - 15.0 * phi, 0.0));
+      af[i] = (5.0 + q) / 3;
+      bf[i] = (5.0 - q) / 3;
+    }
+    factor_coef = {af, bf};
+  } else {
+    factor_coef = {Field3D{5.0 / 3}};
+  }
+  const Field3D one{1.0};
+  // (A, B, out) of each factor B w + Div(A Grad_perp w) = r, z = out w, then of
+  // the momentum solve, the cross-field viscosity
+  // (I - gamma Div(Dnn Nn Grad_perp) Nn^-1), solved as
+  // (Nn - gamma Div(Dnn Nn Grad_perp)) w = r, z = Nn w
+  struct Coefs {
+    Field3D A, B, out;
+  };
+  std::vector<Coefs> coefs;
+  for (const Field3D& k : factor_coef) {
+    coefs.push_back({(-gamma) * k * Dnn, one, one});
+  }
+  if (precon_momentum and evolve_momentum) {
+    coefs.push_back({(-gamma) * DnnNn, Nnlim, Nnlim});
+  }
+
+  if (precon_solver == "radial") {
+    precon_factors.resize(coefs.size());
+  }
+  for (std::size_t i = 0; i < coefs.size(); i++) {
+    PreconFactor& f = precon_factors[i];
+    if (f.lxy) {
+      f.lxy->setCoefs(DC(zeroFluxCoef(coefs[i].A)), DC(coefs[i].B));
+    } else {
+      f.A = neumannCoef(coefs[i].A);
+      f.B = coefs[i].B;
+    }
+    f.out = coefs[i].out;
+  }
+  precon_an = zeroFluxCoef(DnnNn);
+  precon_am = zeroFluxCoef(DnnNVn);
+}
+
+Field3D NeutralMixed::preconSolve(const PreconFactor& f, const Field3D& r) {
+  if (f.lxy) {
+    // LaplaceXY acts on the toroidal average; the n != 0 part is unchanged
+    const Field2D rhs = DC(r);
+    Field3D z = Field3D{f.lxy->solve(rhs, zeroFrom(rhs))} * f.out;
+    z += r - DC(r);
+    return z;
+  }
+  // BOUT++ Laplacian: d = A, c1 = 1, c2 = A gives Div(A Grad_perp)
+  inv->setCoefA(f.B);
+  inv->setCoefD(f.A);
+  inv->setCoefC1(1.0);
+  inv->setCoefC2(f.A);
+  Field3D w = inv->solve(r);
+  mesh->communicate(w);
+  return w * f.out;
+}
+
+void NeutralMixed::preconQuadratic(BoutReal time, BoutReal gamma) {
+  // The coefficients are taken from the state of the first call at each
+  // time and gamma
+  if (time != precon_time or gamma != precon_gamma) {
+    preconQuadraticCoefs(gamma);
+    precon_time = time;
+    precon_gamma = gamma;
+  }
+
+  // Upper block triangular with the n row as identity:
+  //   z_p = S^-1 r_p,  S = the pressure factors
+  //   z_n = r_n + gamma Div(Dnn Nn Grad_perp(z_p / Pnlim))   (diffusive particle flux)
+  //   z_m = M^-1 (r_m + gamma Div(Dnn NVn Grad_perp(z_p / Pnlim))),
+  // M = I, or the cross-field viscosity solve with precon_momentum
+  const int npressure = preconPressureFactors();
+  Field3D zp = ddt(Pn);
+  for (int i = 0; i < npressure; i++) {
+    zp = preconSolve(precon_factors[i], zp);
+  }
+
+  Field3D fp = zp / Pnlim;
+  mesh->communicate(fp);
+  fp.applyBoundary("neumann");
+  Field3D flow_xlow, flow_ylow;
+  ddt(Nn) += gamma * Div_a_Grad_perp_flows(precon_an, fp, flow_xlow, flow_ylow);
+  if (evolve_momentum) {
+    Field3D rm =
+        ddt(NVn) + gamma * Div_a_Grad_perp_flows(precon_am, fp, flow_xlow, flow_ylow);
+    ddt(NVn) = precon_momentum ? preconSolve(precon_factors[npressure], rm) : rm;
+  }
+  ddt(Pn) = zp;
 }

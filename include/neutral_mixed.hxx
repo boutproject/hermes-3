@@ -5,7 +5,9 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
+#include <bout/invert/laplacexy.hxx>
 #include <bout/invert_laplace.hxx>
 
 #include "component.hxx"
@@ -99,9 +101,34 @@ private:
 
   bool nonorthogonal_operators;   ///< Use nonorthogonal operators for radial transport?
   bool precondition{true};        ///< Enable preconditioner?
-  bool precon_laplacexy{false};   ///< Use LaplaceXY?
   bool lax_flux;                  ///< Use Lax flux for advection terms
   std::unique_ptr<Laplacian> inv; ///< Laplacian inversion used for preconditioning
+
+  std::string precon_schur;    ///< Pressure Schur complement form: linear or quadratic
+  std::string precon_solver;   ///< quadratic's factor solves: radial or laplacexy
+  bool precon_momentum{false}; ///< Also invert the cross-field viscosity of NVn?
+
+  /// One factor of the quadratic preconditioner or of its momentum solve:
+  /// B w + Div(A Grad_perp w) = r, z = out * w, solved by `inv` (radial) or by
+  /// its own LaplaceXY. A, B and out are frozen with the other coefficients
+  struct PreconFactor {
+    Field3D A, B, out;
+    std::unique_ptr<LaplaceXY> lxy;
+  };
+  std::vector<PreconFactor> precon_factors;   ///< Pressure factors, then momentum
+  Field3D precon_an, precon_am;               ///< DnnNn, DnnNVn with zero boundary flux
+  BoutReal precon_time{-1}, precon_gamma{-1}; ///< (t, gamma) of the coefficients
+
+  /// Number of pressure factors in the quadratic form: 2 with heat conduction
+  int preconPressureFactors() const { return neutral_conduction ? 2 : 1; }
+  /// Set the quadratic form's coefficients from the current state
+  void preconQuadraticCoefs(BoutReal gamma);
+  /// The quadratic form, applied to ddt(Nn), ddt(Pn), ddt(NVn)
+  void preconQuadratic(BoutReal time, BoutReal gamma);
+  /// Solve factor f for r; returns f.out * w
+  Field3D preconSolve(const PreconFactor& f, const Field3D& r);
+  /// The cross-field viscosity solve (I - gamma Div(Dnn Nn Grad_perp) Nn^-1)^-1 r, by `inv`
+  Field3D preconMomentumRadial(const Field3D& r, BoutReal gamma);
 
   Field3D density_source, pressure_source, momentum_source; ///< External input source
   Field3D Sn, Sp, Snv; ///< Particle, pressure and momentum source
