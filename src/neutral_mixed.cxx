@@ -1031,7 +1031,7 @@ void NeutralMixed::finally(const Options& state) {
 
   ddt(Pn) = -(5. / 3)
                 * FV::Div_par_mod<ParLimiter>( // Parallel advection
-                    Pn, Vn, sound_speed, ef_adv_par_ylow)
+                    Pn, Vn, sound_speed, ef_adv_par_ylow, true, dissipative)
             + (2. / 3) * Vn * Grad_par(Pn); // Work done
 
   // Perpendicular advection of pressure
