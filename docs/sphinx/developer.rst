@@ -1468,6 +1468,39 @@ of all three schemes, and of energy of the ``arakawa`` scheme, on a metric that
 varies in all three directions; the integrated test ``2D-density-ExB-fci``
 checks the order of convergence of all three.
 
+.. _subsubsec-fci-magnetic-drift:
+
+Magnetic drift
+``````````````
+
+On FCI meshes ``diamagnetic_drift`` does not use ``bxcv``. With the low-beta
+curvature :math:`\nabla\times(\mathbf{b}/B) \simeq 2\,\mathbf{b}\times\nabla B/B^2`,
+the drift of a species with temperature :math:`T` and charge :math:`q` is
+
+.. math::
+
+   \mathbf{v}_d = \frac{2T}{q}\frac{\mathbf{b}\times\nabla\ln B}{B}
+
+so the divergence of the flux of :math:`f` (density, pressure or parallel
+momentum) is the E x B operator with :math:`2Tf/q` in place of :math:`n` and
+:math:`\ln B` in place of :math:`\phi`:
+``Div_n_bxGrad_f_B_XPPM(2 T f / q, log(B))``. It uses the scheme set by
+``hermes:fci_exb_scheme``. With ``arakawa`` this is
+
+.. math::
+
+   \nabla\cdot\left(f\mathbf{v}_d\right) =
+   \frac{2}{J}\left[\ln B, \frac{K T f}{q}\right]
+
+which conserves :math:`f`, as does ``centred``. With ``upwind`` the previous
+form :math:`(2K/J)\left[\ln B, Tf/q\right]` is kept, with :math:`K` outside
+the bracket. That advective form does not conserve :math:`f` where :math:`K`
+varies in the X-Z plane; the two forms are the same when :math:`K` is constant.
+The unit tests ``DiamagneticDriftFCITest`` check that the volume integrals of
+the density, energy and momentum sources vanish with ``arakawa`` and
+``centred``, that ``upwind`` gives the previous form, and that the forms agree
+when :math:`g_{22} = B^2`.
+
 .. _sec-tests:
 
 Tests

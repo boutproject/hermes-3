@@ -4,6 +4,7 @@
 #include <bout/vecops.hxx>
 
 #include "../include/diamagnetic_drift.hxx"
+#include "../include/div_ops.hxx"
 
 using bout::globals::mesh;
 
@@ -87,6 +88,13 @@ DiamagneticDrift::DiamagneticDrift(std::string name, Options& alloptions,
 }
 
 void DiamagneticDrift::transform_impl(GuardedOptions& state) {
+  // FCI meshes: the magnetic drift is v_d = (2 T / q) b x Grad(log B) / B, so
+  // Div(f v_d) = Div_n_bxGrad_f_B_XPPM(2 T f / q, log B). This uses the operator and
+  // the scheme (hermes:fci_exb_scheme) of the E x B advection, and conserves f with
+  // arakawa and centred. With upwind the previous advective form is kept:
+  // 2 [log B, T f / q] times bracket_factor = sqrt(g_22) / (J B) outside the bracket.
+  const bool fci_flux_form = mesh->isFci() and (fciExbScheme() != FciExbScheme::upwind);
+
   // Iterate through all subsections
   GuardedOptions allspecies = state["species"];
 
@@ -109,7 +117,10 @@ void DiamagneticDrift::transform_impl(GuardedOptions& state) {
 
     if (IS_SET(species["density"])) {
       auto N = GET_VALUE(Field3D, species["density"]);
-      if (mesh->isFci()) {
+      if (fci_flux_form) {
+        subtract(species["density_source"],
+                 Div_n_bxGrad_f_B_XPPM(2. * T * N / q, logB, bndry_flux));
+      } else if (mesh->isFci()) {
 
         subtract(species["density_source"],
                  2 * bracket(logB, T * N / q, BRACKET_ARAKAWA) * bracket_factor);
@@ -127,7 +138,10 @@ void DiamagneticDrift::transform_impl(GuardedOptions& state) {
 
     if (IS_SET(species["pressure"])) {
       auto P = get<Field3D>(species["pressure"]);
-      if (mesh->isFci()) {
+      if (fci_flux_form) {
+        subtract(species["energy_source"],
+                 (5.0 / 2.0) * Div_n_bxGrad_f_B_XPPM(2. * T * P / q, logB, bndry_flux));
+      } else if (mesh->isFci()) {
 
         subtract(species["energy_source"], (5.0 / 2.0) * 2.0
                                                * bracket(logB, T * P / q, BRACKET_ARAKAWA)
@@ -143,7 +157,10 @@ void DiamagneticDrift::transform_impl(GuardedOptions& state) {
 
     if (IS_SET(species["momentum"])) {
       auto NV = get<Field3D>(species["momentum"]);
-      if (mesh->isFci()) {
+      if (fci_flux_form) {
+        subtract(species["momentum_source"],
+                 Div_n_bxGrad_f_B_XPPM(2. * T * NV / q, logB, bndry_flux));
+      } else if (mesh->isFci()) {
 
         subtract(species["momentum_source"],
                  2 * bracket(logB, T * NV / q, BRACKET_ARAKAWA) * bracket_factor);

@@ -199,10 +199,12 @@ int Hermes::init(bool restarting) {
   // FCI meshes: E x B advection scheme, the same in all components (see div_ops.hxx)
   setFciExbScheme(FciExbSchemeFromString(
       options["fci_exb_scheme"]
-          .doc("FCI meshes: E x B advection scheme in all components. arakawa: flux "
+          .doc("FCI meshes: E x B advection scheme in all components, also used for "
+               "the magnetic drift in diamagnetic_drift. arakawa: flux "
                "form -(1/J)[K n, phi], K = sqrt(g_22)/B, with the Arakawa bracket; "
                "conserves particles and E x B energy. upwind: finite volume with "
-               "MC-limited upwind face values; dissipative. centred: finite volume "
+               "MC-limited upwind face values; dissipative; keeps the previous, "
+               "advective magnetic drift. centred: finite volume "
                "with the mean of the two cells as face value; conserves particles")
           .withDefault(toString(FciExbScheme::arakawa))));
 
