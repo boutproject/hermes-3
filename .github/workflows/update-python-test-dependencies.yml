@@ -32,6 +32,6 @@ jobs:
           body: |
             Updates the pinned upstream SHAs used for Hermes-3 Python test dependencies.
 
-            This keeps CI near the latest xhermes, xbout, and boutdata default branches
-            while leaving required PR CI reproducible.
+            Tracks the selected xhermes, xbout, and boutdata branches while
+            keeping required PR CI reproducible.
           delete-branch: true

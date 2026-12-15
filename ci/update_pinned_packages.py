@@ -8,7 +8,8 @@ content = requirements_path.read_text()
 targets = [
     ("boutdata", "https://github.com/boutproject/boutdata.git", "master"),
     ("xbout", "https://github.com/boutproject/xbout.git", "master"),
-    ("xhermes", "https://github.com/boutproject/xhermes.git", "main"),
+    # Keep the energy-balance API required by the native integrated tests.
+    ("xhermes", "https://github.com/boutproject/xhermes.git", "total-energy"),
 ]
 
 updated = content
