@@ -140,9 +140,12 @@ void EvolveMomentum::finally(const Options& state) {
   // Apply a floor to the density
   const Field3D Nlim = softFloor(N.asField3DParallel(), density_floor);
 
-  // Typical wave speed used for numerical diffusion
+  // Typical wave speed used for numerical diffusion.
+  // Neutral species use their own sound speed rather than the plasma fastest_wave.
+  const bool charged =
+      species.isSet("charge") and (fabs(get<BoutReal>(species["charge"])) > 1e-5);
   Field3DParallel fastest_wave;
-  if (state.isSet("fastest_wave")) {
+  if (charged and state.isSet("fastest_wave")) {
     fastest_wave = get<Field3D>(state["fastest_wave"]);
   } else {
     const Field3D T = get<Field3D>(species["temperature"]);

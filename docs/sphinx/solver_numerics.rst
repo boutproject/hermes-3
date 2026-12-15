@@ -441,6 +441,12 @@ NOTE:
    set ``electron_dynamics = false`` in the ``[sound_speed]`` section to prevent
    the electron timescale from being applied, or you will have too much damping.
 
+Neutral species do not use this, because their parallel fluxes do not couple to
+waves in the plasma (see issue #254). Their Lax flux uses their own sound speed:
+:math:`\sqrt{\frac{5}{3} T_n / A}` with ``neutral_mixed``, and :math:`\sqrt{T / A}`
+for uncharged species evolved with ``evolve_density``, ``evolve_pressure``,
+``evolve_momentum`` or ``evolve_energy``.
+
 Boundaries
 ~~~~~~~~~~
 

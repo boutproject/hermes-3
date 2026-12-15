@@ -7,6 +7,7 @@
 
 #include "../../include/neutral_mixed.hxx"
 
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -865,4 +866,296 @@ TEST_F(NeutralMixedTest, SeparateCoefficientsNotZeroedAtSheath) {
   expectNotZeroedAtTarget(out["eta_d_perp"].as<Field3D>());
   expectNotZeroedAtTarget(out["eta_d_par"].as<Field3D>());
   expectNotZeroedAtTarget(out["eta_d_unlimited"].as<Field3D>());
+}
+
+/////////////////////////////////////////////////////////////////////////////////
+// LAX SOUND SPEED TESTS
+/////////////////////////////////////////////////////////////////////////////////
+
+namespace {
+
+Field3D makeNeutralYProfile(const std::vector<BoutReal>& yvals, Mesh* m = mesh) {
+  EXPECT_EQ(static_cast<int>(yvals.size()), m->LocalNy);
+  Field3D result(0.0, m);
+  for (int x = 0; x < m->LocalNx; ++x) {
+    for (int y = 0; y < m->LocalNy; ++y) {
+      for (int z = 0; z < m->LocalNz; ++z) {
+        result(x, y, z) = yvals[static_cast<size_t>(y)];
+      }
+    }
+  }
+  return result;
+}
+
+Field3DParallel makeNeutralYProfileParallel(const std::vector<BoutReal>& yvals,
+                                            Mesh* m = mesh) {
+  Field3DParallel result(0.0, m);
+  for (int x = 0; x < m->LocalNx; ++x) {
+    for (int y = 0; y < m->LocalNy; ++y) {
+      for (int z = 0; z < m->LocalNz; ++z) {
+        result(x, y, z) = yvals[static_cast<size_t>(y)];
+      }
+    }
+  }
+  result.calcParallelSlices();
+  return result;
+}
+
+// Mock FCI parallel transform whose calcParallelSlices populates yup/ydown
+// from adjacent y indices (exercising FCI Div_par_mod / Div_par_fvv slices).
+class SliceMockFCITransform : public MockParallelTransform {
+public:
+  explicit SliceMockFCITransform(Mesh& m) : MockParallelTransform(m, false) {}
+
+  void calcParallelSlices(Field3D& f) override {
+    if (!f.hasParallelSlices()) {
+      f.splitParallelSlices();
+    }
+    auto& f_up = f.yup(0);
+    auto& f_down = f.ydown(0);
+    f_up.allocate();
+    f_down.allocate();
+    f_up.setRegion("RGN_YPAR_+1");
+    f_down.setRegion("RGN_YPAR_-1");
+    for (int x = 0; x < mesh.LocalNx; ++x) {
+      for (int y = 0; y < mesh.LocalNy; ++y) {
+        for (int z = 0; z < mesh.LocalNz; ++z) {
+          // Div_par_mod FCI reads f_up[i.yp()] for the +y neighbour of i
+          // and f_down[i.ym()] for the -y neighbour of i.
+          f_up(x, y, z) = f(x, y, z);
+          f_down(x, y, z) = f(x, y, z);
+        }
+      }
+    }
+  }
+};
+
+} // namespace
+
+// NeutralMixed parallel Rusanov Lax dissipation must use the neutral species'
+// own adiabatic sound speed sqrt((5/3) * Tnlim / AA) rather than reading
+// state["fastest_wave"] (plasma ion-acoustic or Alfven speed).
+TEST_F(NeutralMixedTest, LaxSoundSpeedIgnoresPlasmaFastestWave) {
+  auto* fmesh = static_cast<FakeMesh*>(mesh);
+  fmesh->ix_separatrix = 0; // Open field-line targets at ystart and yend
+  fmesh->createBoundaries();
+
+  auto run_case = [&](bool lax_flux_on, bool set_plasma_fastest_wave) {
+    FakeSolver solver;
+    Options options{
+        {"units",
+         {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}, {"meters", 1.0}}},
+        {"d",
+         {{"type", "neutral_mixed"},
+          {"AA", 2.0},
+          {"evolve_momentum", true},
+          {"lax_flux", lax_flux_on},
+          {"flux_limit", 0.0},
+          {"neutral_conduction", false},
+          {"neutral_viscosity", false},
+          {"limiter_gradient_floor", 1e-10},
+          {"limiter_gradient_ceiling", 1e10}}}};
+    NeutralMixed component("d", options, &solver);
+
+    // Non-uniform parallel density bump at rest (Vn = 0) with uniform Tn = 6.0
+    const Field3D Nn = makeNeutralYProfile({1.0, 1.0, 4.0, 1.0, 1.0});
+    const Field3D Tn = makeNeutralYProfile({6.0, 6.0, 6.0, 6.0, 6.0});
+    const Field3D Pn = Nn * Tn;
+    const Field3D zero_field = makeNeutralYProfile({0.0, 0.0, 0.0, 0.0, 0.0});
+
+    Options state{{"species",
+                   {{"d",
+                     {{"density", Nn},
+                      {"pressure", Pn},
+                      {"temperature", Tn},
+                      {"momentum", zero_field},
+                      {"velocity", zero_field}}}}}};
+    if (set_plasma_fastest_wave) {
+      state["fastest_wave"] = makeNeutralYProfile({100.0, 100.0, 100.0, 100.0, 100.0});
+    }
+
+    component.finally(state);
+    return solver.getTimeDerivs();
+  };
+
+  Options ddt_no_fw = run_case(true, false);
+  Options ddt_with_fw = run_case(true, true);
+  Options ddt_nolax = run_case(false, true);
+
+  const Field3D ddt_Nd_no_fw = ddt_no_fw["Nd"].as<Field3D>();
+  const Field3D ddt_Nd_with_fw = ddt_with_fw["Nd"].as<Field3D>();
+  const Field3D ddt_Nd_nolax = ddt_nolax["Nd"].as<Field3D>();
+
+  const Field3D ddt_Pd_no_fw = ddt_no_fw["Pd"].as<Field3D>();
+  const Field3D ddt_Pd_with_fw = ddt_with_fw["Pd"].as<Field3D>();
+  const Field3D ddt_Pd_nolax = ddt_nolax["Pd"].as<Field3D>();
+
+  const Field3D ddt_NVd_no_fw = ddt_no_fw["NVd"].as<Field3D>();
+  const Field3D ddt_NVd_with_fw = ddt_with_fw["NVd"].as<Field3D>();
+
+  // At Vn = 0 and Dnn = 0, lax_flux = false produces zero density/pressure evolution,
+  // whereas lax_flux = true relaxes the y = 2 density/pressure peak outward.
+  for (int z = 0; z < mesh->LocalNz; ++z) {
+    EXPECT_DOUBLE_EQ(ddt_Nd_nolax(mesh->xstart, 2, z), 0.0);
+    EXPECT_DOUBLE_EQ(ddt_Pd_nolax(mesh->xstart, 2, z), 0.0);
+    EXPECT_LT(ddt_Nd_no_fw(mesh->xstart, 2, z), 0.0);
+    EXPECT_GT(ddt_Nd_no_fw(mesh->xstart, 1, z), 0.0);
+    EXPECT_GT(ddt_Nd_no_fw(mesh->xstart, 3, z), 0.0);
+  }
+
+  // Setting plasma fastest_wave = 100.0 must not alter neutral ddt(Nd, Pd, NVd).
+  BOUT_FOR_SERIAL(i, ddt_Nd_no_fw.getRegion("RGN_NOBNDRY")) {
+    EXPECT_DOUBLE_EQ(ddt_Nd_with_fw[i], ddt_Nd_no_fw[i]);
+    EXPECT_DOUBLE_EQ(ddt_Pd_with_fw[i], ddt_Pd_no_fw[i]);
+    EXPECT_DOUBLE_EQ(ddt_NVd_with_fw[i], ddt_NVd_no_fw[i]);
+  }
+}
+
+// transform floors Pn at zero, so Tn = 0 is a state NeutralMixed::finally can
+// receive. The Lax wave speed there must be the floored sqrt((5/3) * Tnlim / AA) > 0,
+// not sqrt(Tn) = 0, so that a density bump at rest still relaxes.
+TEST_F(NeutralMixedTest, LaxSoundSpeedPositiveAtZeroTemperature) {
+  auto* fmesh = static_cast<FakeMesh*>(mesh);
+  fmesh->ix_separatrix = 0;
+  fmesh->createBoundaries();
+
+  FakeSolver solver;
+  Options options{
+      {"units",
+       {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}, {"meters", 1.0}}},
+      {"d",
+       {{"type", "neutral_mixed"},
+        {"AA", 2.0},
+        {"evolve_momentum", true},
+        {"lax_flux", true},
+        {"temperature_floor", 0.1},
+        {"flux_limit", 0.0},
+        {"neutral_conduction", false},
+        {"neutral_viscosity", false},
+        {"limiter_gradient_floor", 1e-10},
+        {"limiter_gradient_ceiling", 1e10}}}};
+  NeutralMixed component("d", options, &solver);
+
+  // Density bump at rest (Vn = 0) with Tn = Pn = 0 everywhere
+  const Field3D Nn = makeNeutralYProfile({1.0, 1.0, 3.0, 1.0, 1.0});
+  const Field3D zero_field = makeNeutralYProfile({0.0, 0.0, 0.0, 0.0, 0.0});
+
+  const Options state{{"species",
+                       {{"d",
+                         {{"density", Nn},
+                          {"pressure", zero_field},
+                          {"temperature", zero_field},
+                          {"momentum", zero_field},
+                          {"velocity", zero_field}}}}}};
+  component.finally(state);
+  Options ddt = solver.getTimeDerivs();
+  const Field3D ddt_Nd = ddt["Nd"].as<Field3D>();
+
+  // With Vn = 0 the only parallel density flux is the Lax term, proportional to the
+  // wave speed: zero for sqrt(Tn) = 0, nonzero for softFloor(0, 0.1) = 0.1.
+  for (int z = 0; z < mesh->LocalNz; ++z) {
+    EXPECT_LT(ddt_Nd(mesh->xstart, 2, z), 0.0);
+    EXPECT_GT(ddt_Nd(mesh->xstart, 1, z), 0.0);
+    EXPECT_GT(ddt_Nd(mesh->xstart, 3, z), 0.0);
+  }
+  BOUT_FOR_SERIAL(i, mesh->getRegion3D("RGN_NOBNDRY")) {
+    EXPECT_TRUE(std::isfinite(ddt_Nd[i]));
+    EXPECT_TRUE(std::isfinite(ddt["Pd"].as<Field3D>()[i]));
+    EXPECT_TRUE(std::isfinite(ddt["NVd"].as<Field3D>()[i]));
+  }
+}
+
+using NeutralMixedTestFCI = FakeMeshFixtureFCI;
+
+// On FCI meshes, FV::Div_par_mod and FV::Div_par_fvv assert
+// wave_speed_in.hasParallelSlices(), so NeutralMixed::finally must retain FCI
+// parallel slices on sound_speed while still ignoring state["fastest_wave"].
+TEST_F(NeutralMixedTestFCI, LaxSoundSpeedKeepsParallelSlicesOnFci) {
+  auto* fmesh = static_cast<FakeMesh*>(mesh);
+  auto grid_source = std::make_unique<FakeGridDataSource>(
+      Options{{"By", 1.0},
+              {"By_cell_ylow", 1.0},
+              {"By_cell_yhigh", 1.0},
+              {"g_22_cell_ylow", 1.0},
+              {"g_22_cell_yhigh", 1.0},
+              {"dagp_fv_XX", Field3D(0.0, mesh)},
+              {"dagp_fv_XZ", Field3D(0.0, mesh)},
+              {"dagp_fv_ZX", Field3D(0.0, mesh)},
+              {"dagp_fv_ZZ", Field3D(0.0, mesh)},
+              {"dagp_fv_volume", Field3D(1.0, mesh)}});
+  fmesh->setGridDataSource(grid_source.get());
+  struct RestoreGridSource {
+    FakeMesh* m;
+    ~RestoreGridSource() { m->setGridDataSource(new FakeGridDataSource()); }
+  } restore_grid_source{fmesh};
+
+  mesh->getCoordinates()->setParallelTransform(
+      bout::utils::make_unique<SliceMockFCITransform>(*mesh));
+  ASSERT_TRUE(mesh->isFci());
+
+  auto run_fci = [&](bool lax_flux_on, bool set_plasma_fastest_wave) {
+    FakeSolver solver;
+    Options options{
+        {"units",
+         {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}, {"meters", 1.0}}},
+        {"d",
+         {{"type", "neutral_mixed"},
+          {"AA", 2.0},
+          {"evolve_momentum", true},
+          {"lax_flux", lax_flux_on},
+          {"dissipative", true},
+          {"sheath_fci", false},
+          {"flux_limit", 0.0},
+          {"neutral_conduction", false},
+          {"neutral_viscosity", false},
+          {"limiter_gradient_floor", 1e-10},
+          {"limiter_gradient_ceiling", 1e10}}}};
+    NeutralMixed component("d", options, &solver);
+
+    const Field3DParallel Nn = makeNeutralYProfileParallel({1.0, 1.0, 4.0, 1.0, 1.0});
+    const Field3DParallel Tn = makeNeutralYProfileParallel({6.0, 6.0, 6.0, 6.0, 6.0});
+    const Field3DParallel Pn = makeNeutralYProfileParallel({6.0, 6.0, 24.0, 6.0, 6.0});
+    const Field3DParallel zero_field =
+        makeNeutralYProfileParallel({0.0, 0.0, 0.0, 0.0, 0.0});
+
+    // Component::set(Options&, Field3DParallel) stores Field3D(value) (retaining
+    // yup/ydown parallel slices inside Field3D), so construct state identically.
+    Options state{{"species",
+                   {{"d",
+                     {{"density", Field3D(Nn)},
+                      {"pressure", Field3D(Pn)},
+                      {"temperature", Field3D(Tn)},
+                      {"momentum", Field3D(zero_field)},
+                      {"velocity", Field3D(zero_field)}}}}}};
+    if (set_plasma_fastest_wave) {
+      state["fastest_wave"] =
+          Field3D(makeNeutralYProfileParallel({100.0, 100.0, 100.0, 100.0, 100.0}));
+    }
+
+    component.finally(state);
+    return solver.getTimeDerivs();
+  };
+
+  Options ddt_no_fw = run_fci(true, false);
+  Options ddt_with_fw = run_fci(true, true);
+  Options ddt_nolax = run_fci(false, true);
+
+  const Field3D ddt_Nd_no_fw = ddt_no_fw["Nd"].as<Field3D>();
+  const Field3D ddt_Nd_with_fw = ddt_with_fw["Nd"].as<Field3D>();
+  const Field3D ddt_Nd_nolax = ddt_nolax["Nd"].as<Field3D>();
+
+  for (int z = 0; z < mesh->LocalNz; ++z) {
+    EXPECT_DOUBLE_EQ(ddt_Nd_nolax(mesh->xstart, 2, z), 0.0);
+    // FCI dissipative penalty: ddt(Nn) = -Div_par_mod(...) where Div_par_mod adds
+    // +0.5 * c_s * ((4 - 1) + (4 - 1)) = +3 * sqrt(5) > 0, so ddt(Nd) = -3 * sqrt(5) < 0.
+    EXPECT_NEAR(ddt_Nd_no_fw(mesh->xstart, 2, z), -3.0 * std::sqrt(5.0), 1e-12);
+  }
+
+  BOUT_FOR_SERIAL(i, ddt_Nd_no_fw.getRegion("RGN_NOBNDRY")) {
+    EXPECT_DOUBLE_EQ(ddt_Nd_with_fw[i], ddt_Nd_no_fw[i]);
+    EXPECT_DOUBLE_EQ(ddt_with_fw["Pd"].as<Field3D>()[i],
+                     ddt_no_fw["Pd"].as<Field3D>()[i]);
+    EXPECT_DOUBLE_EQ(ddt_with_fw["NVd"].as<Field3D>()[i],
+                     ddt_no_fw["NVd"].as<Field3D>()[i]);
+  }
 }

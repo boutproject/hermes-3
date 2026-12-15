@@ -278,8 +278,9 @@ void EvolveDensity::finally(const Options& state) {
     // Wave speed used for numerical diffusion
     // Note: For simulations where ion density is evolved rather than electron density,
     // the fast electron dynamics still determine the stability.
+    // Neutral species use their own sound speed rather than the plasma fastest_wave.
     Field3DParallel fastest_wave;
-    if (state.isSet("fastest_wave")) {
+    if ((fabs(charge) > 1e-5) and state.isSet("fastest_wave")) {
       fastest_wave = get<Field3D>(state["fastest_wave"]);
     } else {
       const Field3D T = get<Field3D>(species["temperature"]);
