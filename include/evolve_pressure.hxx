@@ -63,7 +63,9 @@ struct EvolvePressure : public NamedComponent<EvolvePressure> {
 private:
   std::string name; ///< Short name of the species e.g. h+
 
-  Field3DParallel P;    ///< Pressure (normalised)
+  Field3DParallel P; ///< Pressure (normalised)
+  // Count RHS evaluations where P <= 0 and P <= pressure_floor since last output
+  AtOrBelowCounter P_nonpositive, P_below_floor;
   Field3DParallel T, N; ///< Temperature, density
 
   bool bndry_flux;

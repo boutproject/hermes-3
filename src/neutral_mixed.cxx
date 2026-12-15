@@ -141,6 +141,8 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
                       / get<BoutReal>(alloptions["units"]["eV"]);
 
   pressure_floor = density_floor * temperature_floor;
+  Nn_below_floor = AtOrBelowCounter(density_floor);
+  Pn_below_floor = AtOrBelowCounter(pressure_floor);
 
   precondition = options["precondition"]
                      .doc("Enable preconditioning in neutral model?")
@@ -436,6 +438,13 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
   Pn.clearParallelSlices();
   NVn.clearParallelSlices();
 
+  if (diagnose) {
+    // Count the evaluations in which the floors act on each cell
+    Nn_nonpositive.count(Nn);
+    Nn_below_floor.count(Nn);
+    Pn_nonpositive.count(Pn);
+    Pn_below_floor.count(Pn);
+  }
   Nn = floor(Nn, 0.0);
   Pn = floor(Pn, 0.0);
 
@@ -1134,6 +1143,23 @@ void NeutralMixed::outputVars(Options& state) {
                     {"source", "neutral_mixed"}});
   }
   if (diagnose) {
+    // Fraction of RHS evaluations since the last output; counts restart from 0
+    auto write_fraction = [&](const std::string& label, AtOrBelowCounter& counter,
+                              const std::string& what) {
+      set_with_attrs(state[label], counter.fractionOfCallsAndReset(),
+                     {{"time_dimension", "t"},
+                      {"units", ""},
+                      {"conversion", 1.0},
+                      {"long_name", name + " fraction of RHS evaluations with " + what},
+                      {"species", name},
+                      {"source", "neutral_mixed"}});
+    };
+    write_fraction("N" + name + "_frac_nonpositive", Nn_nonpositive, "density <= 0");
+    write_fraction("N" + name + "_frac_below_floor", Nn_below_floor,
+                   "density <= density_floor");
+    write_fraction("P" + name + "_frac_nonpositive", Pn_nonpositive, "pressure <= 0");
+    write_fraction("P" + name + "_frac_below_floor", Pn_below_floor,
+                   "pressure <= pressure_floor");
     set_with_attrs(state[std::string("T") + name], Tn,
                    {{"time_dimension", "t"},
                     {"units", "eV"},
