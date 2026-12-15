@@ -506,7 +506,7 @@ interpolation point, widened by a tolerance
 With zero tolerances the interpolated values stay exactly within the range of
 those four points, so no new extrema are created. Hard clipping makes the
 interpolation non-smooth, which can slow down the nonlinear and linear solvers;
-small positive tolerances keep most of the benefit with less impact on 
+small positive tolerances keep most of the benefit with less impact on
 convergence. Note that ``atol`` is absolute, so its effect depends on the
 magnitude of the field.
 
