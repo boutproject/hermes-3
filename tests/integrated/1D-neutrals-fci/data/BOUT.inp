@@ -33,7 +33,6 @@ neutral_lmax = 0.02
 flux_limit = -1.0
 dissipative = false
 evolve_momentum = true
-isMMS = true
 
 [Nh]
 solution = 0.02*sin(y + 0.3123) + 0.1

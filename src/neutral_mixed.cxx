@@ -93,7 +93,7 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
 
   auto& options = alloptions[name];
 
-  isMMS = options["isMMS"]
+  isMMS = alloptions["solver"]["mms"]
               .doc("Is this MMS? Turns off certain code that destroys MMS convergence!")
               .withDefault<bool>(false);
 
