@@ -53,7 +53,7 @@ Field3D Div_par_diffusion_index(const Field3D& f, bool bndry_flux = true);
 
 /// Scheme of Div_n_bxGrad_f_B_XPPM on FCI meshes, the same in all components
 /// (option hermes:fci_exb_scheme)
-BOUT_ENUM_CLASS(FciExbScheme, arakawa, upwind);
+BOUT_ENUM_CLASS(FciExbScheme, arakawa, upwind, centred);
 
 /// Set the FCI scheme of Div_n_bxGrad_f_B_XPPM. Hermes::init calls this with the
 /// option hermes:fci_exb_scheme, before the components are created.
@@ -66,7 +66,7 @@ FciExbScheme fciExbScheme();
  * Field-aligned meshes: finite volume, with face values of n from a slope-limited
  * (MC) reconstruction.
  *
- * FCI meshes: one of two schemes, chosen by setFciExbScheme:
+ * FCI meshes: one of three schemes, chosen by setFciExbScheme:
  *
  *   arakawa (default)  -(1/J) [K n, f]  with  K = sqrt(g_22) / B
  *       where [a, b] is the Arakawa bracket in index space in each X-Z plane.
@@ -77,6 +77,10 @@ FciExbScheme fciExbScheme();
  *   upwind  finite volume fluxes through the cell faces, with face values of n
  *       from an upwind MC-limited reconstruction. Second order where the fields
  *       are smooth. Conserves n; the limiter dissipates E x B energy.
+ *
+ *   centred  the same finite volume fluxes, with the face value of n the mean of
+ *       the two cells sharing the face. Second order. Conserves n; the E x B
+ *       energy only to the truncation error. No numerical dissipation.
  *
  * bndry_flux  If false, no flux crosses the radial (X) boundaries. With arakawa
  *             the bracket then uses K n mirrored and f antisymmetric about its Z

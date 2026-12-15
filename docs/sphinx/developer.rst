@@ -1456,11 +1456,17 @@ components:
    smooth. It conserves particles; the limiter dissipates E x B energy at the
    grid scale.
 
-With ``bndry_flux = false`` no flux crosses the radial boundaries in either
+``centred``
+   The same finite volume fluxes, with the face value of :math:`n` the mean of
+   the two cells sharing the face. Second order. It conserves particles, and the
+   E x B energy only to the truncation error. Like ``arakawa`` it adds no
+   numerical dissipation.
+
+With ``bndry_flux = false`` no flux crosses the radial boundaries in any
 scheme. The unit tests ``DivOpsFCITest`` check the conservation of particles
-and energy of the ``arakawa`` scheme on a metric that varies in all three
-directions; the integrated test ``2D-density-ExB-fci`` checks its order of
-convergence.
+of all three schemes, and of energy of the ``arakawa`` scheme, on a metric that
+varies in all three directions; the integrated test ``2D-density-ExB-fci``
+checks the order of convergence of all three.
 
 .. _sec-tests:
 

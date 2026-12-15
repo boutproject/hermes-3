@@ -124,6 +124,37 @@ TEST_F(DivOpsFCITest, UpwindConservesParticles) {
   EXPECT_LT(std::abs(relativeIntegral(div, Field3D{1.0})), 1e-13);
 }
 
+TEST_F(DivOpsFCITest, CentredConservesParticles) {
+  setFciExbScheme(FciExbScheme::centred);
+  const Field3D div = Div_n_bxGrad_f_B_XPPM(n, n * phi, false);
+  EXPECT_LT(std::abs(relativeIntegral(div, Field3D{1.0})), 1e-13);
+}
+
+TEST_F(DivOpsFCITest, CentredIsLinearInDensity) {
+  // Centred face values make the operator linear in n. The MC limiter of the
+  // upwind scheme does not (negative control)
+  const Field3D n2 = makeField<Field3D>([](const Ind3D& i) {
+    const BoutReal z = 2. * PI * i.z() / nz;
+    return 1. + std::cos(1.3 * i.x()) * std::sin(2. * z + 0.5);
+  });
+  const auto nonlinearity = [&]() {
+    const Field3D lhs = Div_n_bxGrad_f_B_XPPM(n + 2. * n2, phi, false);
+    const Field3D rhs =
+        Div_n_bxGrad_f_B_XPPM(n, phi, false) + 2. * Div_n_bxGrad_f_B_XPPM(n2, phi, false);
+    BoutReal diff = 0.0;
+    BoutReal scale = 0.0;
+    BOUT_FOR_SERIAL(i, lhs.getRegion("RGN_NOBNDRY")) {
+      diff = std::max(diff, std::abs(lhs[i] - rhs[i]));
+      scale = std::max(scale, std::abs(lhs[i]));
+    }
+    return diff / scale;
+  };
+  setFciExbScheme(FciExbScheme::centred);
+  EXPECT_LT(nonlinearity(), 1e-13);
+  setFciExbScheme(FciExbScheme::upwind);
+  EXPECT_GT(nonlinearity(), 1e-3);
+}
+
 TEST_F(DivOpsFCITest, AdvectiveFormDoesNotConserve) {
   // Negative control: the metric varies enough that the advective form
   // -(K/J)[n, phi], which lacks the compression n Div(v_E), fails both checks

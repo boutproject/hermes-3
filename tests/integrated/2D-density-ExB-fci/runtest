@@ -27,8 +27,8 @@ nproc = 1
 
 varnames = ["Nh+"]
 
-# Both FCI E x B schemes (hermes:fci_exb_scheme)
-schemes = ["arakawa", "upwind"]
+# All FCI E x B schemes (hermes:fci_exb_scheme)
+schemes = ["arakawa", "upwind", "centred"]
 
 results = {}
 for scheme in schemes:

@@ -202,7 +202,8 @@ int Hermes::init(bool restarting) {
           .doc("FCI meshes: E x B advection scheme in all components. arakawa: flux "
                "form -(1/J)[K n, phi], K = sqrt(g_22)/B, with the Arakawa bracket; "
                "conserves particles and E x B energy. upwind: finite volume with "
-               "MC-limited upwind face values; dissipative")
+               "MC-limited upwind face values; dissipative. centred: finite volume "
+               "with the mean of the two cells as face value; conserves particles")
           .withDefault(toString(FciExbScheme::arakawa))));
 
   Cs0 = sqrt(SI::qe * Tnorm / SI::Mp); // Reference sound speed [m/s]

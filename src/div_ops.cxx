@@ -275,6 +275,10 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
       return s;
     };
 
+    // upwind: MC-limited reconstruction from the upwind side of each face.
+    // centred: the mean of the two cells sharing the face.
+    const bool centred = (fci_exb_scheme == FciExbScheme::centred);
+
     BOUT_FOR(i, n.getRegion("RGN_NOBNDRY")) {
 
       const auto xp = i.xp();
@@ -329,7 +333,9 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
       BoutReal flux_R = 0.0;
       if (!at_outer || bndry_flux) {
         BoutReal nR;
-        if (vR > 0.0) {
+        if (centred) {
+          nR = 0.5 * (n[i] + n[xp]);
+        } else if (vR > 0.0) {
           // Flux out of this cell
           nR = sx.R;
         } else if (at_outer) {
@@ -345,7 +351,9 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
       BoutReal flux_L = 0.0;
       if (!at_inner || bndry_flux) {
         BoutReal nL;
-        if (vL < 0.0) {
+        if (centred) {
+          nL = 0.5 * (n[i] + n[xm]);
+        } else if (vL < 0.0) {
           // Flux out of this cell
           nL = sx.L;
         } else if (at_inner) {
@@ -360,8 +368,15 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
 
       // Z fluxes
 
-      BoutReal nU = (vU > 0.0) ? sz.R : reconstruct(n[i], n[zp], n[zp.zp()]).L;
-      BoutReal nD = (vD < 0.0) ? sz.L : reconstruct(n[zm.zm()], n[zm], n[i]).R;
+      BoutReal nU;
+      BoutReal nD;
+      if (centred) {
+        nU = 0.5 * (n[i] + n[zp]);
+        nD = 0.5 * (n[i] + n[zm]);
+      } else {
+        nU = (vU > 0.0) ? sz.R : reconstruct(n[i], n[zp], n[zp.zp()]).L;
+        nD = (vD < 0.0) ? sz.L : reconstruct(n[zm.zm()], n[zm], n[i]).R;
+      }
 
       BoutReal flux_U = vU * nU * cellarea_U[i];
       BoutReal flux_D = vD * nD * cellarea_D[i];
