@@ -1106,6 +1106,135 @@ enabled. With ``combined_limiters = true``, the conduction and viscosity
 maximums are derived from ``Dnnd_max`` and are written for diagnostic purposes
 only.
 
+Preconditioning
+^^^^^^^^^^^^^^^
+
+With an implicit solver such as CVODE, the neutral cross-field diffusion is
+usually the stiffest part of the system, and the linear solver needs a
+preconditioner for it. Setting ``precondition = true`` for the species
+enables one. It approximately inverts the neutral block
+:math:`I - \gamma J` (:math:`\gamma` the solver's step coefficient, :math:`J`
+the neutral part of the Jacobian) by eliminating the density and
+solving a Schur complement for the pressure, then substituting back.
+
+With the cross-field diffusion operator
+:math:`\mathcal{D} f = \nabla_\perp\cdot D_{nn}\nabla_\perp f`, the pressure
+Schur complement of the neutral model's diffusive (Picard) Jacobian is
+
+.. math::
+
+   S = I - \tfrac{10}{3}\gamma\,\mathcal{D}
+         + \tfrac{5}{3}\phi_n\gamma^2\,\mathcal{D}\mathcal{D}
+
+The terms have these physical origins:
+
+- :math:`\tfrac{10}{3}\gamma\mathcal{D}`: pressure diffusion, the enthalpy
+  (:math:`\tfrac{5}{2}p`, giving :math:`\tfrac{5}{3}`) carried by the
+  diffusive flow :math:`-D_{nn}\nabla_\perp \ln p`, plus heat conduction
+  (another :math:`\tfrac{5}{3}`). Without ``neutral_conduction`` it is
+  :math:`\tfrac{5}{3}\gamma\mathcal{D}`.
+- :math:`\tfrac{5}{3}\phi_n\gamma^2\mathcal{D}\mathcal{D}`: the
+  conduction-density coupling. The diffusive particle flux changes the
+  density, which changes the temperature :math:`T = p/n` and so the
+  conductive heat flux. :math:`\phi_n = 1 - \exp(-n/n_{floor})` is the slope
+  of the soft density floor, so this term vanishes where the density is at
+  ``density_floor``. It is absent without ``neutral_conduction``.
+
+``precon_schur`` chooses how far in :math:`\gamma` the approximation of
+:math:`S` goes:
+
+- ``linear`` (default): first order in :math:`\gamma`. Pressure diffusion
+  and heat conduction are kept, and so are the advection of the pressure
+  perturbation by the diffusive flow
+  (:math:`\nabla_\perp\ln p\cdot\nabla_\perp`) and the divergence of that
+  flow. It is solved by one BOUT++ Laplacian: a radial line solve per
+  toroidal mode, with options in the ``precon_laplace`` subsection.
+- ``quadratic``: second order in :math:`\gamma`. The conduction-density
+  coupling is kept, and the advection and divergence terms are dropped. It
+  is solved as two factors,
+
+  .. math::
+
+     \left(I - a\,\gamma\,\mathcal{D}\right)
+     \left(I - b\,\gamma\,\mathcal{D}\right),
+     \qquad a + b = \tfrac{10}{3}, \quad ab = \tfrac{5}{3}\phi_n,
+
+  which are exact for constant coefficients. Where the density is well above
+  ``density_floor``, :math:`a, b = (5 \pm \sqrt{10})/3`. Where it is
+  floored, :math:`b = 0`, the second factor drops out and the form reduces
+  to pressure diffusion plus conduction. Without ``neutral_conduction``
+  there is one factor, :math:`a = \tfrac{5}{3}`.
+
+  ``precon_solver`` selects how each factor is solved:
+
+  - ``radial`` (default): the BOUT++ Laplacian for every toroidal mode, in
+    2D and 3D.
+  - ``laplacexy``: ``LaplaceXY``. It couples :math:`x` and :math:`y`, but it
+    acts on the toroidal average only, so it is for 2D cases (``MZ = 1``).
+    Its options are in the ``precon_laplacexy`` subsection, and
+    ``direct = true`` (LU by MUMPS) is set unless given.
+
+``precon_momentum = true`` adds a solve of the parallel momentum's
+cross-field viscosity,
+:math:`I - \gamma\nabla_\perp\cdot(D_{nn} n\nabla_\perp)\,n^{-1}`. It works
+with either form. For ``quadratic`` it uses the same solver as the pressure
+factors; for ``linear`` it uses the BOUT++ Laplacian. It has an effect only
+with ``evolve_momentum``. If ``neutral_viscosity`` is off, the option is
+ignored with a warning: there is then no cross-field viscosity to invert, and
+the solve slows convergence.
+
+With CVODE's default settings (left preconditioning; ``rtol = 1e-4`` in 2D,
+``1e-5`` in 3D), the wall times on three test cases were:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 20 20 20
+
+   * - Case
+     - ``linear``
+     - ``linear``, ``precon_momentum``
+     - ``quadratic``, ``precon_momentum``
+   * - 2D, hermes-perftest Test 2 (``laplacexy``)
+     - 15 s
+     - 12 s
+     - 10 s
+   * - 3D tokamak edge, 40x48x81, 12 time units (``radial``)
+     - 227 s
+     - 134 s
+     - 64 s
+   * - 3D tokamak edge, 160x144x81, 1 time unit (``radial``)
+     - 2852 s
+     -
+     - 750 s
+
+The 3D runs set ``precon_laplace:fd_kz = true``, a BOUT++ Laplacian option
+(in BOUT++ versions that have it)
+that makes the line solves use the finite-difference symbols of the
+toroidal derivatives that the model's operators use. It sped up the
+low-resolution case by 1.5 times and made no difference at high
+resolution. A recommended setting for 3D:
+
+.. code-block:: ini
+
+   [d]
+   precondition = true
+   precon_schur = quadratic
+   precon_momentum = true
+   precon_laplace:fd_kz = true
+
+and for 2D:
+
+.. code-block:: ini
+
+   [d]
+   precondition = true
+   precon_schur = quadratic
+   precon_solver = laplacexy
+   precon_momentum = true
+   precon_laplacexy:direct = false
+   precon_laplacexy:ksptype = preonly
+   precon_laplacexy:pctype = hypre
+
 .. doxygenstruct:: NeutralMixed
    :members:
 
