@@ -1478,6 +1478,44 @@ TEST_F(EvolveVorticityIonEnergyTest, CoreWallUsesWeightedStateAndRate) {
   }
 }
 
+TEST_F(EvolveVorticityIonEnergyTest, NoCoreModesReduceToOrdinaryNoSlip) {
+  getMesh().ix_separatrix = 0;
+  std::vector<Options> outputs;
+  for (const auto* mode :
+       {"no_slip", "no_slip_core_average", "no_slip_core_zero_current"}) {
+    FakeSolver solver;
+    auto options = makeOptions();
+    options["test"]["radial_boundary"] = mode;
+    options["test"]["phi_solver"] = "fv";
+    options["polarisation_drift"]["chi_solver"] = "fv";
+    IonEnergyTestSystem component("test", options, &solver);
+    declareSpecies(component);
+    Field3D vort{0.0};
+    for (const auto& i : vort.getRegion("RGN_NOBNDRY")) {
+      vort[i] = 0.001 * sin(TWOPI * i.z() / nz) * (1 + 0.1 * i.x() + 0.05 * i.y());
+    }
+    solver.setState({{"Vort", vort}, {"Eion", Field3D{4.0}}});
+    auto state = makeState();
+    component.transform(state);
+    component.finally(state);
+    outputs.push_back(diagnostics(component));
+  }
+  for (const auto* field :
+       {"phi", "ion_pressure_potential", "ion_chi", "Tion", "ddt(Vort)", "ddt(Eion)"}) {
+    const auto reference = outputs[0][field].as<Field3D>();
+    for (size_t i = 1; i < outputs.size(); ++i) {
+      EXPECT_TRUE(
+          IsFieldEqual(reference, outputs[i][field].as<Field3D>(), "RGN_NOBNDRY", 1e-12))
+          << field;
+    }
+  }
+  const auto wall_rates = outputs[0]["ddt(Vort)"].as<Field3D>();
+  for (size_t i = 1; i < outputs.size(); ++i) {
+    EXPECT_TRUE(IsFieldEqual(wall_rates, outputs[i]["ddt(Vort)"].as<Field3D>(), "RGN_NOY",
+                             1e-12));
+  }
+}
+
 TEST_F(IonEnergySingletonYTest, RecoveryAndRelaxationWorkWithoutYGuards) {
   FakeSolver solver;
   auto options = makeOptions();

@@ -1,0 +1,260 @@
+# Continuum 3D slab; mms.py adds analytic fields and forcing.
+periodicX = false
+MXG = 2
+MYG = 2
+ZMIN = 0
+ZMAX = 10/(2*pi)
+TwistShift = false
+
+[input]
+# Keep analytic reference options alongside the forcing for inspection.
+error_on_unused_options = false
+
+[mesh]
+nx = 12
+ny = 16
+nz = 8
+symmetricGlobalX = true
+symmetricGlobalY = true
+ixseps1 = nx
+ixseps2 = nx
+jyseps1_1 = -1
+jyseps2_1 = ny/2-1
+jyseps1_2 = ny/2-1
+jyseps2_2 = ny-1
+ny_inner = ny/2
+dx = 10/(nx-4)
+dy = 10/ny
+dz = 10/nz
+J = 1
+Bxy = 1
+g11 = 1
+g22 = 1
+g33 = 1
+g12 = 0
+g13 = 0
+g23 = 0
+g_11 = 1
+g_22 = 1
+g_33 = 1
+g_12 = 0
+g_13 = 0
+g_23 = 0
+bxcvx = 0
+bxcvy = 0
+bxcvz = 0
+
+[mesh:ddz]
+first = FFT
+fft_filter = 0
+
+[mesh:paralleltransform]
+type = identity
+
+[solver]
+type = rk4
+mms = true
+mms_initialise = true
+nout = 1
+output_step = 0.004
+atol = 1e-12
+rtol = 1e-10
+timestep = 0.002
+adaptive = false
+mxstep = 10000
+
+[hermes]
+components = i, j, e, evolve_vorticity_ion_energy, polarisation_drift, sound_speed
+recalculate_metric = false
+normalise_metric = false
+Nnorm = 1e+18
+Tnorm = 1
+Bnorm = 1
+
+[i]
+type = evolve_density, evolve_momentum
+AA = 2
+charge = 1
+bndry_flux = false
+poloidal_flows = false
+use_div_par_fvv = true
+density_floor = 1e-10
+diagnose = true
+
+[j]
+type = evolve_density, evolve_momentum
+AA = 3
+charge = 2
+bndry_flux = false
+poloidal_flows = false
+use_div_par_fvv = true
+density_floor = 1e-10
+diagnose = true
+
+[e]
+use_div_par_fvv = true
+type = quasineutral, evolve_pressure, evolve_momentum
+AA = 1/1836
+charge = -1
+bndry_flux = false
+poloidal_flows = false
+thermal_conduction = false
+p_div_v = true
+density_floor = 1e-10
+diagnose = true
+
+[Vi]
+bndry_xin = neumann
+bndry_xout = neumann
+
+[Vj]
+bndry_xin = neumann
+bndry_xout = neumann
+
+[Ve]
+bndry_xin = dirichlet_o2(mms:electron_velocity)
+bndry_xout = dirichlet_o2(mms:electron_velocity)
+
+[evolve_vorticity_ion_energy]
+viscosity = 0
+phi_dissipation = false
+average_atomic_mass = 2
+phi_solver = fv
+poloidal_flows = false
+radial_boundary = fixed
+density_floor = 1e-10
+# phi_atol is a denominator scale: effective absolute update tolerance is
+# phi_atol*phi_rtol. Avoid requesting sub-roundoff updates where phi crosses 0.
+phi_atol = 1
+phi_rtol = 1e-11
+vort_atol = 1e-12
+phi_max_iterations = 400
+diagnose = true
+
+[evolve_vorticity_ion_energy:laplacian]
+type = cyclic
+
+[sound_speed]
+electron_dynamics = false
+alfven_wave = false
+
+[polarisation_drift]
+diagnose = true
+implementation = conservative
+polarisation_density_threshold = 0
+chi_solver = fv
+polarisation_corrections = 0
+# Keep the auxiliary residual below the absolute recovery checks throughout
+# spatial, temporal and decomposition comparisons.
+chi_atol = 1e-12
+chi_rtol = 0
+chi_accept_factor = 1
+
+[mms]
+c11 = 3*sin(pi*x)^2*cos(z)/100 + cos(2*pi*x)*cos(t/5 - y)/20
+c15 = sin(pi*x)^2*sin(t/5 - y)*cos(z)*cos(2*pi*x)
+c19 = sin(pi*x)^2*sin(t/5 + y)*cos(z)/50 + 1/10
+c20 = 3*sin(pi*x)^2*cos(z)/50 + cos(2*pi*x)*cos(t/5 - y)/10
+c26 = 3*sin(z)*sin(pi*x)^2*cos(t/5 - y)/200 + 7/100
+c38 = 2*(1/4 - mms:c15/80)/(-3*mms:c15/160 + mms:c20 + 19/8) + 2*(mms:c11 + 1)/(-3*mms:c15/160 + mms:c20 + 19/8)
+c39 = -mms:c38 - sin(t/5 - y)*cos(z)*cos(2*pi*x)/50 + 3
+c55 = mms:c19^2*(mms:c11 + 1) + 3*(mms:c11 + 1)/(-3*mms:c15/160 + mms:c20 + 19/8)
+c59 = mms:c26^2*(3/8 - 3*mms:c15/160) + 3*(1/4 - mms:c15/80)/(-3*mms:c15/160 + mms:c20 + 19/8)
+c67 = mms:c19*(mms:c11 + 1)/1836 + mms:c26*(1/2 - mms:c15/40)/1836 - pi*cos(z)*cos(2*pi*x)*cos(t/5 - y)/114750
+c73 = 3*pi*sin(pi*x)*cos(z)*cos(pi*x)/500 - pi*sin(2*pi*x)*cos(t/5 - y)/100
+c78 = pi^3*sin(z)*cos(z)*cos(pi*x)^2*cos(t/5 - y)^2/25000
+c79 = -mms:c78 - pi^3*sin(z)*sin(pi*x)^2*cos(z)*cos(t/5 - y)^2/25000 - pi*sin(2*pi*x)*sin(t/5 - y)*cos(z)/125
+c86 = pi^3*sin(pi*x)*cos(pi*x)*cos(t/5 - y)^2/12500
+c88 = -mms:c86*sin(z)^2 - mms:c86*cos(z)^2 - pi*sin(z)*sin(t/5 - y)*cos(2*pi*x)/125
+c92 = pi*sin(z)*sin(pi*x)^2*sin(t/5 - y)*cos(2*pi*x)
+c94 = (-3*mms:c92/400 + 3*pi*sin(z)*sin(pi*x)^2/250)/(-3*mms:c15/80 + mms:c20 + 11/4)^2
+c96 = 3*pi*sin(pi*x)*cos(z)*cos(pi*x)/250 - pi*sin(2*pi*x)*cos(t/5 - y)/50
+c97 = pi*sin(pi*x)^2*sin(2*pi*x)*sin(t/5 - y)*cos(z)
+c99 = pi*sin(pi*x)*sin(t/5 - y)*cos(z)*cos(pi*x)*cos(2*pi*x)
+c101 = (-mms:c96 - 3*mms:c97/400 + 3*mms:c99/400)/(-3*mms:c15/80 + mms:c20 + 11/4)^2
+c108 = 4*pi^2*sin(t/5 - y)*cos(z)*cos(2*pi*x)/(625*(-3*mms:c15/80 + mms:c20 + 11/4))
+c116 = pi*mms:c19*sin(t/5 - y)*cos(2*pi*x)/100 + pi*(mms:c11 + 1)*sin(pi*x)^2*cos(z)*cos(t/5 + y)/250
+c117 = sin(pi*x)^2*cos(z)*cos(2*pi*x)*cos(t/5 - y)
+c121 = 3*pi*sin(z)*sin(pi*x)^2*sin(t/5 - y)/1000
+c123 = -3*mms:c15/40 + 3*sin(pi*x)^2*cos(z)/25 + cos(2*pi*x)*cos(t/5 - y)/5 + 11/2
+c125 = 6*pi^2*sin(t/5 - y)*cos(z)*cos(2*pi*x)/(625*mms:c123)
+c131 = 3*mms:c88*(-3*pi*sin(z)*sin(pi*x)^2*sin(t/5 - y)*cos(2*pi*x)/200 + 3*pi*sin(z)*sin(pi*x)^2/125)
+c132 = 3*mms:c79*(-3*mms:c97/200 + 3*pi*sin(pi*x)*sin(t/5 - y)*cos(z)*cos(pi*x)*cos(2*pi*x)/200 - 3*pi*sin(pi*x)*cos(z)*cos(pi*x)/125 + pi*sin(2*pi*x)*cos(t/5 - y)/25)
+c137 = pi*sin(pi*x)*sin(t/5 + y)*cos(z)*cos(pi*x)
+c146 = -3*pi*mms:c117/800 - pi*sin(t/5 - y)*cos(2*pi*x)/50
+c150 = 2*mms:c146*(mms:c11 + 1)/(-3*mms:c15/160 + mms:c20 + 19/8)^2 + pi*sin(t/5 - y)*cos(2*pi*x)/(50*(-3*mms:c15/160 + mms:c20 + 19/8))
+c156 = pi*sin(z)*sin(pi*x)*cos(pi*x)*cos(t/5 - y)
+c159 = 3*pi*sin(z)*sin(pi*x)^2*sin(t/5 - y)/500
+c162 = pi*mms:c117/(200*(-3*mms:c15/160 + mms:c20 + 19/8)) + 2*mms:c146*(1/4 - mms:c15/80)/(-3*mms:c15/160 + mms:c20 + 19/8)^2
+c164 = 2*(3*mms:c117/800 + sin(t/5 - y)*cos(2*pi*x)/50)/(-3*mms:c15/160 + mms:c20 + 19/8)^2
+c165 = -pi*mms:c117/200 - pi*sin(t/5 - y)*cos(2*pi*x)/100
+c168 = 2*pi*cos(z)*cos(2*pi*x)*cos(t/5 - y)/125
+c171 = sin(t/5 - y)*cos(2*pi*x)/(-3*mms:c15/160 + mms:c20 + 19/8)
+c175 = 2*(-3*mms:c92/800 + 3*pi*sin(z)*sin(pi*x)^2/250)/(-3*mms:c15/160 + mms:c20 + 19/8)^2
+c177 = 2*pi^2*sin(t/5 - y)*cos(z)*cos(2*pi*x)/625
+c183 = 2*(-mms:c96 - 3*mms:c97/800 + 3*mms:c99/800)/(-3*mms:c15/160 + mms:c20 + 19/8)^2
+c184 = mms:c150 + mms:c162 - pi*cos(z)*cos(2*pi*x)*cos(t/5 - y)/250
+c187 = mms:c19*(mms:c11 + 1)*sin(pi*x)^2*cos(z)*cos(t/5 + y)/125
+c191 = 9*mms:c117/800 + 3*sin(t/5 - y)*cos(2*pi*x)/50
+c198 = 9*pi*sin(z)*sin(pi*x)^2/(500*(-3*mms:c15/160 + mms:c20 + 19/8))
+c200 = pi*mms:c19*(mms:c11 + 1)*sin(z)*sin(pi*x)^2*sin(t/5 + y)/125
+c201 = 3*pi*mms:c171*sin(z)*sin(pi*x)^2/400 + 3*mms:c26^2*mms:c92/800 + 3*pi*mms:c26*(3/8 - 3*mms:c15/160)*sin(pi*x)^2*cos(z)*cos(t/5 - y)/500 + (1/4 - mms:c15/80)*(-9*mms:c92/800 + 9*pi*sin(z)*sin(pi*x)^2/250)/(-3*mms:c15/160 + mms:c20 + 19/8)^2
+c203 = mms:c137*mms:c19*(mms:c11 + 1)/125 + mms:c19^2*mms:c73 + 3*mms:c73/(-3*mms:c15/160 + mms:c20 + 19/8) + (mms:c11 + 1)*(-3*mms:c96 - 9*mms:c97/800 + 9*mms:c99/800)/(-3*mms:c15/160 + mms:c20 + 19/8)^2
+c204 = 3*mms:c156*mms:c26*(3/8 - 3*mms:c15/160)/500 + mms:c26^2*(3*mms:c97/800 - 3*mms:c99/800) + (1/4 - mms:c15/80)*(-3*mms:c96 - 9*mms:c97/800 + 9*mms:c99/800)/(-3*mms:c15/160 + mms:c20 + 19/8)^2 + 3*(mms:c97/400 - mms:c99/400)/(-3*mms:c15/160 + mms:c20 + 19/8)
+total_pressure = mms:c38
+pressure_i = 2*(mms:c11 + 1)/(-3*mms:c15/160 + mms:c20 + 19/8)
+pressure_j = 2*(1/4 - mms:c15/80)/(-3*mms:c15/160 + mms:c20 + 19/8)
+ion_temperature = 2/(-3*mms:c15/160 + mms:c20 + 19/8)
+potential = sin(pi*x)*cos(z)*cos(t/5 - y)/10
+pressure_potential = 1
+current_potential = -sin(t/5 - y)*cos(z)*cos(2*pi*x)/50
+electron_temperature = mms:c39/(mms:c11 - mms:c15/40 + 3/2)
+electron_velocity = (-mms:c168 + mms:c19*(mms:c11 + 1) + mms:c26*(1/2 - mms:c15/40))/(mms:c11 - mms:c15/40 + 3/2)
+parallel_current = mms:c168
+parallel_current_divergence = mms:c177
+
+[Ni]
+solution = mms:c11 + 1
+source = mms:c101*mms:c79*(2*mms:c11 + 2) - mms:c108*(mms:c11 + 1) + mms:c116 + 2*mms:c73*mms:c79/(-3*mms:c15/80 + mms:c20 + 11/4) - pi*mms:c73*sin(z)*sin(pi*x)*cos(t/5 - y)/50 + mms:c88*mms:c94*(2*mms:c11 + 2) - 3*pi*mms:c88*sin(z)*sin(pi*x)^2/(250*(-3*mms:c15/80 + mms:c20 + 11/4)) + 3*pi^2*sin(z)*sin(pi*x)^2*cos(z)*cos(pi*x)*cos(t/5 - y)/50000 - sin(t/5 - y)*cos(2*pi*x)/100
+bndry_xin = neumann
+bndry_xout = neumann
+
+[Nj]
+solution = 1/4 - mms:c15/80
+source = pi*mms:c117*mms:c26/400 - pi^2*mms:c117*sin(z)*sin(t/5 - y)*cos(pi*x)/40000 - mms:c117/400 + mms:c121*(1/4 - mms:c15/80) - mms:c125*(1/4 - mms:c15/80) - pi*(mms:c97/400 - mms:c99/400)*sin(z)*sin(pi*x)*cos(t/5 - y)/50 + 3*mms:c79*(mms:c97/400 - mms:c99/400)/mms:c123 + 3*mms:c88*mms:c92/(400*mms:c123) + mms:c131*(1/4 - mms:c15/80)/mms:c123^2 + mms:c132*(1/4 - mms:c15/80)/mms:c123^2
+bndry_xin = neumann
+bndry_xout = neumann
+
+[NVi]
+solution = mms:c19*(mms:c20 + 2)
+source = 2*mms:c101*mms:c19*mms:c79*(mms:c20 + 2) - mms:c108*mms:c19*(mms:c20 + 2) + mms:c137*mms:c79*(mms:c20 + 2)/(125*(-3*mms:c15/80 + mms:c20 + 11/4)) + mms:c150 + pi*mms:c19^2*sin(t/5 - y)*cos(2*pi*x)/50 + 2*mms:c19*mms:c79*mms:c96/(-3*mms:c15/80 + mms:c20 + 11/4) + 2*mms:c19*mms:c88*mms:c94*(mms:c20 + 2) - 3*pi*mms:c19*mms:c88*sin(z)*sin(pi*x)^2/(125*(-3*mms:c15/80 + mms:c20 + 11/4)) + pi*mms:c19*(mms:c20 + 2)*sin(pi*x)^2*cos(z)*cos(t/5 + y)/125 - mms:c19*sin(t/5 - y)*cos(2*pi*x)/50 - pi*mms:c88*(mms:c20 + 2)*sin(z)*sin(pi*x)^2*sin(t/5 + y)/(125*(-3*mms:c15/80 + mms:c20 + 11/4)) + pi*(mms:c11 + 1)*sin(pi*x)*sin(t/5 - y)*cos(z)/50 + (mms:c20/250 + 1/125)*sin(pi*x)^2*cos(z)*cos(t/5 + y) - pi*(mms:c137*(mms:c20/250 + 1/125) + mms:c19*mms:c96)*sin(z)*sin(pi*x)*cos(t/5 - y)/50 - pi*(-3*pi*mms:c19*sin(z)*sin(pi*x)^2/250 - pi*(mms:c20/250 + 1/125)*sin(z)*sin(pi*x)^2*sin(t/5 + y))*cos(z)*cos(pi*x)*cos(t/5 - y)/100
+bndry_xin = neumann
+bndry_xout = neumann
+
+[NVj]
+solution = mms:c26*(3/4 - 3*mms:c15/80)
+source = 3*pi*mms:c117*mms:c26^2/400 - 3*mms:c117*mms:c26/400 - mms:c125*mms:c26*(3/4 - 3*mms:c15/80) + mms:c159*mms:c26*(3/4 - 3*mms:c15/80) + mms:c162 - (9/4000 - 9*mms:c15/80000)*sin(z)*sin(pi*x)^2*sin(t/5 - y) - pi*(mms:c15/40 - 1/2)*sin(pi*x)*sin(t/5 - y)*cos(z)/50 - pi*(mms:c156*(9/4000 - 9*mms:c15/80000) + mms:c26*(3*mms:c97/400 - 3*mms:c99/400))*sin(z)*sin(pi*x)*cos(t/5 - y)/50 - pi*(3*mms:c26*mms:c92/400 + pi*(9/4000 - 9*mms:c15/80000)*sin(pi*x)^2*cos(z)*cos(t/5 - y))*cos(z)*cos(pi*x)*cos(t/5 - y)/100 + mms:c156*mms:c79*(27/4000 - 27*mms:c15/80000)/mms:c123 + 3*mms:c26*mms:c79*(3*mms:c97/400 - 3*mms:c99/400)/mms:c123 + 9*mms:c26*mms:c88*mms:c92/(400*mms:c123) + pi*mms:c88*(27/4000 - 27*mms:c15/80000)*sin(pi*x)^2*cos(z)*cos(t/5 - y)/mms:c123 + mms:c131*mms:c26*(3/4 - 3*mms:c15/80)/mms:c123^2 + mms:c132*mms:c26*(3/4 - 3*mms:c15/80)/mms:c123^2
+bndry_xin = neumann
+bndry_xout = neumann
+
+[Pe]
+solution = mms:c39
+source = -mms:c164*(1/4 - mms:c15/80) - mms:c164*(mms:c11 + 1) + mms:c165*mms:c39*(-mms:c168 + mms:c19*(mms:c11 + 1) + mms:c26*(1/2 - mms:c15/40))/(mms:c11 - mms:c15/40 + 3/2)^2 - mms:c184*(-mms:c168 + mms:c19*(mms:c11 + 1) + mms:c26*(1/2 - mms:c15/40))/(mms:c11 - mms:c15/40 + 3/2) + mms:c39*(mms:c116 + pi*mms:c117*mms:c26/200 + mms:c121*(1/2 - mms:c15/40) - mms:c177)/(mms:c11 - mms:c15/40 + 3/2) - (mms:c165*(-mms:c168 + mms:c19*(mms:c11 + 1) + mms:c26*(1/2 - mms:c15/40))/(mms:c11 - mms:c15/40 + 3/2)^2 + (mms:c116 + pi*mms:c117*mms:c26/200 + mms:c121*(1/2 - mms:c15/40) - mms:c177)/(mms:c11 - mms:c15/40 + 3/2))*(4*(1/4 - mms:c15/80)/(3*(-3*mms:c15/160 + mms:c20 + 19/8)) + 4*(mms:c11 + 1)/(3*(-3*mms:c15/160 + mms:c20 + 19/8)) + sin(t/5 - y)*cos(z)*cos(2*pi*x)/75 - 2) - pi*(-mms:c183*(1/4 - mms:c15/80) - mms:c183*(mms:c11 + 1) - 2*mms:c73/(-3*mms:c15/160 + mms:c20 + 19/8) - 2*(mms:c97/400 - mms:c99/400)/(-3*mms:c15/160 + mms:c20 + 19/8) + pi*sin(2*pi*x)*sin(t/5 - y)*cos(z)/250)*sin(z)*sin(pi*x)*cos(t/5 - y)/50 - pi*(-pi*mms:c171*sin(z)*sin(pi*x)^2/200 - mms:c175*(1/4 - mms:c15/80) - mms:c175*(mms:c11 + 1) + pi*sin(z)*sin(t/5 - y)*cos(2*pi*x)/250 + 3*pi*sin(z)*sin(pi*x)^2/(250*(-3*mms:c15/160 + mms:c20 + 19/8)))*cos(z)*cos(pi*x)*cos(t/5 - y)/100 - cos(z)*cos(2*pi*x)*cos(t/5 - y)/250 + sin(pi*x)^2*cos(z)*cos(2*pi*x)*cos(t/5 - y)/(200*(-3*mms:c15/160 + mms:c20 + 19/8)) + sin(t/5 - y)*cos(2*pi*x)/(50*(-3*mms:c15/160 + mms:c20 + 19/8))
+bndry_xin = neumann
+bndry_xout = neumann
+
+[Vort]
+solution = -pi^2*sin(pi*x)*cos(z)*cos(t/5 - y)/100
+source = where(x*(1-x),-mms:c177 + pi^2*sin(pi*x)*sin(t/5 - y)*cos(z)/500,0)
+
+[Eion]
+solution = mms:c55 + mms:c59 + pi^2*sin(z)^2*sin(pi*x)^2*cos(t/5 - y)^2/2500 + pi^2*cos(z)^2*cos(pi*x)^2*cos(t/5 - y)^2/10000
+source = -3*mms:c117*mms:c26^2/800 - 3*mms:c117/(400*(-3*mms:c15/160 + mms:c20 + 19/8)) + mms:c121*(mms:c26^2*(3/8 - 3*mms:c15/160) + 5*(1/4 - mms:c15/80)/(-3*mms:c15/160 + mms:c20 + 19/8)) - 3*mms:c171/100 - mms:c177*(2*mms:c55/(-3*mms:c15/80 + mms:c20 + 11/4) + 3*mms:c59/(2*(-3*mms:c15/80 + mms:c20 + 11/4)) + sin(pi*x)*cos(z)*cos(t/5 - y)/10 + 1) + mms:c187 - mms:c19^2*sin(t/5 - y)*cos(2*pi*x)/100 + mms:c19*(5*mms:c146*(mms:c11 + 1)/(-3*mms:c15/160 + mms:c20 + 19/8)^2 + pi*mms:c171/20 + pi*mms:c187 + pi*mms:c19^2*sin(t/5 - y)*cos(2*pi*x)/100) + mms:c191*(1/4 - mms:c15/80)/(-3*mms:c15/160 + mms:c20 + 19/8)^2 + mms:c191*(mms:c11 + 1)/(-3*mms:c15/160 + mms:c20 + 19/8)^2 - 3*mms:c26*(3/8 - 3*mms:c15/160)*sin(z)*sin(pi*x)^2*sin(t/5 - y)/500 + mms:c26*(3*pi*mms:c117*mms:c26^2/800 + pi*mms:c117/(80*(-3*mms:c15/160 + mms:c20 + 19/8)) + 5*mms:c146*(1/4 - mms:c15/80)/(-3*mms:c15/160 + mms:c20 + 19/8)^2 + mms:c159*mms:c26*(3/8 - 3*mms:c15/160)) + mms:c79*(2*mms:c101*mms:c55 + 3*mms:c101*mms:c59/2 + 2*mms:c203/(-3*mms:c15/80 + mms:c20 + 11/4) + 3*mms:c204/(2*(-3*mms:c15/80 + mms:c20 + 11/4)) + pi*cos(z)*cos(pi*x)*cos(t/5 - y)/100) + mms:c88*(3*mms:c201/(2*(-3*mms:c15/80 + mms:c20 + 11/4)) + 2*mms:c55*mms:c94 + 3*mms:c59*mms:c94/2 - pi*sin(z)*sin(pi*x)*cos(t/5 - y)/50 + 2*(-3*pi*mms:c19^2*sin(z)*sin(pi*x)^2/500 - mms:c198 - mms:c200 + 3*(mms:c11 + 1)*(-3*mms:c92/800 + 3*pi*sin(z)*sin(pi*x)^2/250)/(-3*mms:c15/160 + mms:c20 + 19/8)^2)/(-3*mms:c15/80 + mms:c20 + 11/4)) - pi*(mms:c203 + mms:c204)*sin(z)*sin(pi*x)*cos(t/5 - y)/50 - pi*(-mms:c78 + pi^3*sin(z)*sin(pi*x)^2*cos(z)*cos(t/5 - y)^2/6250)*cos(z)*cos(pi*x)*cos(t/5 - y)/100 + pi*(mms:c19*(mms:c11 + 1) + mms:c26*(1/2 - mms:c15/40))*sin(pi*x)*sin(t/5 - y)*cos(z)/50 + pi*(mms:c19^2*(mms:c11 + 1) + 5*(mms:c11 + 1)/(-3*mms:c15/160 + mms:c20 + 19/8))*sin(pi*x)^2*cos(z)*cos(t/5 + y)/250 - pi*(mms:c86*sin(z)^2 - pi^3*sin(pi*x)*cos(z)^2*cos(pi*x)*cos(t/5 - y)^2/50000)*sin(z)*sin(pi*x)*cos(t/5 - y)/50 + (mms:c116 + pi*mms:c117*mms:c26/200 + mms:c121*(1/2 - mms:c15/40))*sin(pi*x)*cos(z)*cos(t/5 - y)/10 - (mms:c116 + pi*mms:c117*mms:c26/200 + mms:c121*(1/2 - mms:c15/40) - mms:c177)*sin(pi*x)*cos(z)*cos(t/5 - y)/10 - pi*(-3*pi*mms:c19^2*sin(z)*sin(pi*x)^2/500 - mms:c198 - mms:c200 + mms:c201 + (mms:c11 + 1)*(-9*mms:c92/800 + 9*pi*sin(z)*sin(pi*x)^2/250)/(-3*mms:c15/160 + mms:c20 + 19/8)^2)*cos(z)*cos(pi*x)*cos(t/5 - y)/100 - pi^2*sin(z)^2*sin(pi*x)^2*sin(t/5 - y)*cos(t/5 - y)/6250 - pi^2*sin(t/5 - y)*cos(z)^2*cos(pi*x)^2*cos(t/5 - y)/25000
+bndry_xin = dirichlet_o2(Eion:solution)
+bndry_xout = dirichlet_o2(Eion:solution)
+
+[NVe]
+solution = mms:c67
+source = -mms:c117*mms:c26/367200 + mms:c165*mms:c67*(-mms:c168 + mms:c19*(mms:c11 + 1) + mms:c26*(1/2 - mms:c15/40))/(mms:c11 - mms:c15/40 + 3/2)^2 - mms:c184 - mms:c19*sin(t/5 - y)*cos(2*pi*x)/183600 + mms:c67*(mms:c116 + pi*mms:c117*mms:c26/200 + mms:c121*(1/2 - mms:c15/40) - mms:c177)/(mms:c11 - mms:c15/40 + 3/2) - (1/1224000 - mms:c15/24480000)*sin(z)*sin(pi*x)^2*sin(t/5 - y) + (mms:c11 + 1)*sin(pi*x)^2*cos(z)*cos(t/5 + y)/459000 - pi*(mms:c11 - mms:c15/40 + 3/2)*sin(pi*x)*sin(t/5 - y)*cos(z)/50 - pi*(mms:c137*(mms:c11/459000 + 1/459000) + mms:c156*(1/1224000 - mms:c15/24480000) + mms:c19*mms:c73/1836 + mms:c26*(mms:c97/200 - mms:c99/200)/1836 + pi^2*sin(2*pi*x)*cos(z)*cos(t/5 - y)/573750)*sin(z)*sin(pi*x)*cos(t/5 - y)/50 - pi*(-pi*mms:c19*sin(z)*sin(pi*x)^2/306000 + mms:c26*mms:c92/367200 + pi*(1/1224000 - mms:c15/24480000)*sin(pi*x)^2*cos(z)*cos(t/5 - y) - pi*(mms:c11/459000 + 1/459000)*sin(z)*sin(pi*x)^2*sin(t/5 + y) + pi^2*sin(z)*cos(2*pi*x)*cos(t/5 - y)/573750)*cos(z)*cos(pi*x)*cos(t/5 - y)/100 + pi*sin(t/5 - y)*cos(z)*cos(2*pi*x)/573750 + (-mms:c168 + mms:c19*(mms:c11 + 1) + mms:c26*(1/2 - mms:c15/40))*(pi*mms:c117*mms:c26/367200 + pi*mms:c19*sin(t/5 - y)*cos(2*pi*x)/183600 + pi*(1/1224000 - mms:c15/24480000)*sin(z)*sin(pi*x)^2*sin(t/5 - y) + pi*(mms:c11 + 1)*sin(pi*x)^2*cos(z)*cos(t/5 + y)/459000 - pi^2*sin(t/5 - y)*cos(z)*cos(2*pi*x)/573750)/(mms:c11 - mms:c15/40 + 3/2)
+bndry_xin = dirichlet_o2(NVe:solution)
+bndry_xout = dirichlet_o2(NVe:solution)

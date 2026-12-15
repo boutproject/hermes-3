@@ -88,8 +88,7 @@ def generate(destination):
     for (section, key), expression in zip(keys, reduced):
         options.getSection(section)[key] = exported(expression)
         if section == "Vort" and key == "source":
-            # Radial solver Vort guards carry fixed wall potentials. BOUT++
-            # adds MMS forcing after the model RHS, including those guards.
+            # Solver radial Vort guards store fixed wall potentials.
             options[section][key] = f"where(x*(1-x),{exported(expression)},0)"
     for name in names:
         if name == "Vort":

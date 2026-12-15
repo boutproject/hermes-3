@@ -1,16 +1,22 @@
-# Closed ion-energy regression
+# Closed ion-energy and polarisation transport
 
-A periodic, Y-invariant two-ion slab checks conservation of `Eion + 1.5 Pe`
-and each ion inventory to relative 1e-10, nonzero thermal/kinetic exchange,
-thermodynamic recovery from saved production diagnostics, and identical states
-with diagnostics enabled or disabled. The `zero_current` electron closure has
-no independently evolved kinetic reservoir in this configuration.
+Seven small `hermes-3` runs cover three groups:
+
+- Three periodic cases check two-ion energy and particle conservation,
+  thermal/kinetic exchange, initial FV/spectral inverse agreement,
+  diagnostics independence and inactive limiting.
+- Two low-density profiles check active limiting, the radial energy/particle
+  ledgers and split polarisation energy, with diagnostics on and off.
+- A serial/combined X-Y MPI comparison checks that only some ranks can activate
+  limiting without changing the collective transport path. Reduced solver and
+  thermal diagnostics must be identical on every rank.
+
+This replaces the overlapping `fv-ion-energy` and `polarisation-density-limit`
+launch matrices. Solver caps, invalid inputs and individual discretisation
+identities remain covered by the C++ unit suite and the FV startup self-check.
 
 ```sh
-python tests/integrated/ion-energy-closed/runtest --exe build/hermes-3 \
-  --output-root build/closed-check
+python tests/integrated/ion-energy-closed/runtest --exe build/hermes-3
 ```
 
-Use a fresh output directory. The default is two ranks and 8x4x8 physical
-cells; `--resolution` changes X and Z. Requires boutdata and xhermes on its
-`total-energy` branch. CTest runs this regression with a 60 second timeout.
+Requires boutdata and xhermes with the total-ion-energy balance helpers.

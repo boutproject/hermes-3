@@ -25,6 +25,7 @@ def parser(description):
 def launch(args, label, template, overrides=(), *, nproc=None):
     directory = args.output_root / label
     directory.mkdir(parents=True, exist_ok=False)
+    print(f"{label}: {directory}", flush=True)
     shutil.copyfile(template, directory / "BOUT.inp")
     command = [
         str(args.exe.resolve()),

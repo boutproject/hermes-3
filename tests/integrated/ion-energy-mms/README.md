@@ -1,33 +1,56 @@
-# Three-dimensional ion-energy slab MMS
+# Two-ion 3D total-energy MMS
 
-One independent SymPy continuum solution has two ions, evolved electron
-momentum, nonzero parallel current, g13=1/4, g33=17/16, viscosity=0.02 and
-curvature=0.1. Sources use analytic derivatives, never discrete operators.
-The metric is positive definite with determinant one. Potential has fixed
-radial wall values; pressure potential has Neumann guards and nonzero wall
-curvature. Vorticity and its normal derivative vanish at the walls, matching
-closed viscous faces. Chi excludes viscosity and has Neumann AC/zero DC wall
-data. Its analytic current satisfies the continuum elliptic identity.
+This test evolves two ion densities and parallel momenta, electron pressure and
+parallel momentum, vorticity and total ion energy with the normal `hermes-3`
+executable. An independent continuum solution has nonzero parallel current,
+parallel electrical work, perpendicular and parallel kinetic energy, and
+conservative polarisation transport. The orthogonal slab has length 10 in each
+normalised direction, periodic Y/Z and fixed radial potential. The two ions
+have masses 2 and 3 and charges 1 and 2. Both have the recovered common ion
+temperature. Curvature, viscosity, floor recovery and additional stabilisation
+are disabled to isolate the coupled transport equations.
 
-`mms.py` generates inputs on demand from `base.inp`. `analyse.py` computes
-volume-weighted errors against the continuum solution, using saved production
-fields for kinetic energy and pressure recovery. The runner starts with
-8x16x8 physical cells and doubles all dimensions. At t=0.02, orders must be
-at least 1.4 in L2 and 0.9 in L-infinity over the fixed central radial half.
-Global norms are also saved. `--verify` checks temporal errors below 5% of
-spatial errors and serial/MPI agreement to absolute 1e-10. All runs check
-recovery, the auxiliary solve residual and nonzero transport signals.
+`data/BOUT.inp` contains committed analytic solutions and forcing expressions.
+The forcing is `partial_t(solution) - continuum_RHS`, with analytic derivatives,
+and is independent of mesh spacing and the numerical operators. `mms.py` and
+`manufactured.py` regenerate and check the input; only regeneration requires
+SymPy. Neither normal running nor analysis requires it.
 
-This is a long, optional study. Requires SymPy, boutdata, matplotlib and
-xhermes on its `total-energy` branch:
+The default CI test runs 8x16x8 and 16x32x16 physical cells to t=0.004 with RK4.
+Both potential and auxiliary inverses use the production FV solver. It checks
+all eight evolved fields using the BOUT MMS error outputs, plus ion thermal/
+kinetic recovery, auxiliary residuals and active parallel-current divergence.
+Errors exclude guards. Because the slab is uniform, ordinary RMS equals
+volume-weighted RMS. Global L2/L-infinity orders must exceed 1.4/0.9 respectively:
+the MC limiter reduces the asymptotic order near smooth extrema. The test does
+not replace source accounting, conservation or topology-specific wall checks.
 
 ```sh
-python -m pytest tests/python/test_ion_energy_mms.py
-python tests/integrated/ion-energy-mms/runtest --exe build/hermes-3 \
-  --levels 2 --verify --output-root build/mms-study
+python tests/integrated/ion-energy-mms/runtest --exe build/hermes-3
+# Add a third CI-size resolution or save the convergence plot:
+python tests/integrated/ion-energy-mms/runtest --exe build/hermes-3 --levels 3 --plot
 ```
 
-Use a fresh output directory. `--levels` and `--nproc` control refinement and
-parallelism. Norms and figures are saved as `errors.csv` and `convergence.pdf`.
-For CTest, configure `-DHERMES_ION_ENERGY_MMS=ON`; its 10-hour timeout applies
-to the entire study. Generated inputs, native outputs and launch logs are kept.
+Run and analyse a larger study separately, as in the 2D energy example:
+
+```sh
+python tests/integrated/ion-energy-mms/run_scan.py build/ion-energy-scan \
+  --exe build/hermes-3 --levels 4 --nproc 2
+python tests/integrated/ion-energy-mms/analyse.py build/ion-energy-scan --check --plot
+```
+
+Use a fresh scan directory. `--base-size`, `--levels`, `--nproc` and `--end-time`
+control launches; each level doubles X, Y and Z. Use `--end-time 0.02`
+for a longer temporal study. RK4 steps decrease with cell spacing. Input, dump
+files and `run.log` are retained per resolution. Analysis can be rerun
+independently and writes `errors.csv`, including adjacent orders, and optionally
+`convergence.pdf`.
+Failed convergence retains these reports and returns a failing exit status.
+The normal run needs boutdata and NumPy; plotting additionally needs Matplotlib.
+
+To regenerate and verify the analytic input:
+
+```sh
+python tests/integrated/ion-energy-mms/mms.py --check
+python -m pytest tests/python/test_ion_energy_mms.py
+```

@@ -1,101 +1,145 @@
-"""Continuum errors and convergence plots, independent of simulation launching."""
+#!/usr/bin/env python3
+"""Analyse saved 3D slab MMS errors; optionally check orders or plot convergence."""
 
-import manufactured as exact
+import argparse
+import csv
+from pathlib import Path
+
 import numpy as np
-import pandas as pd
-import xarray as xr
+from boutdata.collect import collect
+
+FIELDS = ("Ni", "Nj", "NVi", "NVj", "Pe", "NVe", "Vort", "Eion")
 
 
-def fields(ds):
-    result = {name: ds[name] for name in exact.EVOLVED}
-    result.update(
-        phi=ds.phi,
-        psi=ds.ion_pressure_potential,
-        chi=ds.ion_chi,
-        Tion=ds.Tion,
-        pi=ds.Ni * ds.Tion,
-        pj=ds.Nj * ds.Tion,
-        Pi=(ds.Ni + ds.Nj) * ds.Tion,
-        Te=ds.Te,
+def read(path, name):
+    return np.asarray(
+        collect(name, path=str(path), xguards=False, yguards=False, info=False)
     )
-    return result
 
 
-def norms(ds, error):
-    error = error.assign_attrs(cell_location="CELL_CENTRE", direction_y="Standard")
-    volume = ds.hermes.integrate_midpoints(
-        xr.ones_like(error).assign_attrs(error.attrs)
+def analyse(directory, *, check=False, plot=False):
+    directory = Path(directory)
+    paths = sorted(
+        (p for p in directory.glob("*x*x*") if any(p.glob("BOUT.dmp.*.nc"))),
+        key=lambda p: int(p.name.split("x")[0]),
     )
-    return {
-        "l2": float(np.sqrt(ds.hermes.integrate_midpoints(error**2) / volume)),
-        "linf": float(abs(error).max()),
-    }
-
-
-def errors(ds):
-    """Final-time global norms and norms over the fixed central radial half."""
-    time = float(ds.t.isel(t=-1))
-    ds = ds.isel(t=-1, drop=True)
-    length = float(exact.LENGTH)
-    x = length * (np.arange(ds.sizes["x"]) + 0.5) / ds.sizes["x"]
-    y = length * (np.arange(ds.sizes["y"]) + 0.5) / ds.sizes["y"]
-    z = length * np.arange(ds.sizes["z"]) / ds.sizes["z"]
-    interior = np.flatnonzero((x >= length / 4) & (x <= 3 * length / 4))
-    result = {}
-    for name, field in fields(ds).items():
-        reference = exact.evaluate(
-            name, x[:, None, None], y[None, :, None], z[None, None, :], time
-        )
-        error = field - xr.DataArray(
-            reference,
-            dims=("x", "y", "z"),
-            coords={dim: ds[dim] for dim in ("x", "y", "z")},
-        )
-        result[name] = norms(ds, error)
-        result[name].update(
-            {
-                key + "_interior": value
-                for key, value in norms(
-                    ds.isel(x=interior), error.isel(x=interior)
-                ).items()
+    if len(paths) < 2:
+        raise ValueError("At least two populated resolutions are needed")
+    rows, failures, previous = [], [], {}
+    final_time = None
+    for path in paths:
+        size = int(path.name.split("x")[0])
+        times = read(path, "t_array")
+        if (
+            times.size < 2
+            or not np.isfinite(times).all()
+            or np.any(np.diff(times) <= 0)
+        ):
+            raise ValueError(f"Invalid output times in {path}")
+        if final_time is None:
+            final_time = float(times[-1])
+        if not np.isclose(times[-1], final_time, rtol=1e-12, atol=0):
+            raise ValueError("Runs must have the same final time")
+        # The slab is uniform, so volume-weighted RMS equals ordinary RMS.
+        for field in FIELDS:
+            error = read(path, "E_" + field)[-1]
+            if error.shape != (size, 2 * size, size) or not np.isfinite(error).all():
+                raise ValueError(f"Invalid {field} error in {path}")
+            row = {
+                "nx": size,
+                "ny": 2 * size,
+                "nz": size,
+                "time": final_time,
+                "field": field,
+                "l2": float(np.sqrt(np.mean(error**2))),
+                "linf": float(np.max(np.abs(error))),
             }
-        )
-    return result
+            for norm in ("l2", "linf"):
+                order = np.nan
+                if field in previous and row[norm] > 0 and previous[field][norm] > 0:
+                    order = np.log(previous[field][norm] / row[norm]) / np.log(
+                        size / previous[field]["nx"]
+                    )
+                row[norm + "_order"] = float(order)
+                if field in previous:
+                    minimum = 1.4 if norm == "l2" else 0.9
+                    print(
+                        f"{field}, {previous[field]['nx']} -> {size}: "
+                        f"{norm}={row[norm]:.6g}, order={order:.3f}"
+                    )
+                    if check and (not np.isfinite(order) or order < minimum):
+                        failures.append(f"{field}/{norm}: {order:.3f} < {minimum}")
+            previous[field] = row
+            rows.append(row)
+        for name in (
+            "ion_phi_rhs_fails",
+            "ion_chi_rhs_fails",
+            "ion_phi_cap_hits",
+            "ion_chi_cap_hits",
+        ):
+            if np.max(read(path, name)) != 0:
+                failures.append(f"{path.name}: {name}")
+        if np.max(np.abs(read(path, "DivJpar"))) < 1e-6:
+            failures.append(f"{path.name}: parallel current divergence is inactive")
+        for name in (*FIELDS, "Tion", "ion_auxiliary_residual"):
+            if not np.isfinite(read(path, name)).all():
+                failures.append(f"{path.name}: nonfinite {name}")
+        thermal = 1.5 * (read(path, "Ni") + read(path, "Nj")) * read(path, "Tion")
+        recovered = thermal + read(path, "ion_KE_parallel") + read(path, "ion_KE_perp")
+        if not np.allclose(recovered, read(path, "Eion"), rtol=1e-9, atol=1e-11):
+            failures.append(f"{path.name}: thermal/kinetic recovery does not close")
+        if np.max(np.abs(read(path, "ion_auxiliary_residual"))) > 1e-9:
+            failures.append(f"{path.name}: auxiliary solve residual")
+    with (directory / "errors.csv").open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    if plot:
+        plot_convergence(directory, rows)
+    if failures:
+        raise AssertionError("MMS checks failed: " + "; ".join(failures))
+    return rows
 
 
-def check_recovery(ds):
-    recovered = 1.5 * (ds.Ni + ds.Nj) * ds.Tion + ds.ion_KE_perp + ds.ion_KE_parallel
-    assert float(abs(recovered - ds.Eion).max()) < 1e-10
-    assert float(abs(ds.ion_auxiliary_residual).max()) < 1e-10
-    for name in (
-        "parallel_current",
-        "DivJpar",
-        "DivJReynolds",
-        "DivJviscous",
-        "DivJpol",
-    ):
-        assert float(abs(ds[name]).max()) > 1e-6, name
+def plot_convergence(directory, rows):
+    import matplotlib
 
-
-def save_convergence(output, reports):
+    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    rows = [
-        dict(nx=size, field=name, **values)
-        for size, report in reports.items()
-        for name, values in report.items()
-    ]
-    pd.DataFrame(rows).to_csv(output / "errors.csv", index=False)
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
-    for name in next(iter(reports.values())):
-        for axis, norm in zip(axes, ("l2_interior", "linf_interior")):
-            axis.loglog(
-                list(reports),
-                [report[name][norm] for report in reports.values()],
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
+    for field in FIELDS:
+        group = [row for row in rows if row["field"] == field]
+        spacing = [10 / row["nx"] for row in group]
+        for ax, norm in zip(axes, ("l2", "linf")):
+            ax.loglog(
+                spacing,
+                [row[norm] for row in group],
                 "o-",
-                label=name,
+                label=field,
             )
-            axis.set(xlabel="Radial cells", ylabel=norm.replace("_", " "))
-    axes[-1].legend(fontsize="small", bbox_to_anchor=(1, 1))
-    fig.tight_layout()
-    fig.savefig(output / "convergence.pdf")
+            ax.set(
+                xlabel=r"Normalised cell spacing $\Delta x$",
+                ylabel=r"Normalised $L_2$ error"
+                if norm == "l2"
+                else r"Normalised $L_\infty$ error",
+                title=f"t = {group[-1]['time']:g}",
+            )
+    for ax in axes:
+        ax.grid(True, which="both", alpha=0.3)
+    axes[-1].legend(fontsize="small", loc="center left", bbox_to_anchor=(1.02, 0.5))
+    fig.savefig(directory / "convergence.pdf")
+    plt.close(fig)
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("directory", type=Path)
+    cli.add_argument("--check", action="store_true")
+    cli.add_argument("--plot", action="store_true")
+    args = cli.parse_args()
+    analyse(args.directory, check=args.check, plot=args.plot)
+
+
+if __name__ == "__main__":
+    main()

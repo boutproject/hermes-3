@@ -1437,22 +1437,34 @@ from continuum covariant derivatives in
 ``tests/unit/generate_reynolds_reference.py``; it does not duplicate a discrete
 operator.
 
-Two native integrations supplement these properties:
+Four integrated tests use the normal ``hermes-3`` executable:
 
-- ``ion-energy-closed`` checks energy and ion particle conservation and
-  nontrivial thermal/kinetic exchange on a small periodic two-ion slab.
-  Diagnostics-on/off runs must produce the same state.
-- ``ion-energy-mms`` checks evolved and recovered fields against one
-  independent 3D continuum solution with parallel current, skew metric,
-  viscosity and curvature. It is enabled by ``-DHERMES_ION_ENERGY_MMS=ON``;
-  spatial, temporal and MPI checks are described in the test README.
+- ``ion-energy-mms`` runs two 3D slab resolutions in CI and checks total-ion-energy
+  convergence with two ion species and evolved parallel dynamics. Committed
+  analytic forcing requires no custom executable or runtime SymPy. Separate
+  ``run_scan.py`` and ``analyse.py`` scripts support larger scans and plots.
+- ``ion-energy-closed`` checks closed energy/particle conservation, solver
+  agreement, diagnostics and active/inactive density-limited polarisation
+  transport, including a combined X/Y MPI decomposition.
+- ``ion-energy-sources`` checks restoring sources, raw thermal deficits and
+  global particle/energy accounting, including moving-ion collision ceilings.
+- ``ion-energy-walls`` checks core closures and wall work, nonorthogonal
+  geometry, diamagnetic targets, shifted coordinates and restart state.
 
-Runners use ``launch_safe`` and retain native inputs, outputs and logs.
-Analysis is separate and uses xhermes on its ``total-energy`` branch.
-See ``tests/integrated/ion-energy-closed/README.md`` and
-``tests/integrated/ion-energy-mms/README.md`` for commands and dependencies.
-The :ref:`2D-energy scan <subsec-2d-energy-comparison>` remains an example;
-:ref:`sec-evolve_vorticity_ion_energy` describes the model and balance outputs.
+The old ``fv-ion-energy`` and ``polarisation-density-limit`` matrices are
+consolidated into ``ion-energy-closed``. ``floor-recovery`` becomes
+``ion-energy-sources``; the two core/radial wall tests become
+``ion-energy-walls``. The standalone ``fv-xz-solver`` executable is removed:
+FV inversion is exercised through production recovery, its startup forward/
+inverse self-check and the existing unit tests. These layers check different
+properties; a convergence test alone does not establish conservation or wall
+closure.
+
+Runners retain native inputs, outputs and logs. The MMS needs boutdata and
+NumPy, with Matplotlib only for plotting; the other tests use xhermes on its
+``total-energy`` branch. Each test directory has a README with commands and
+coverage. The :ref:`2D-energy scan <subsec-2d-energy-comparison>` remains an
+example; :ref:`sec-evolve_vorticity_ion_energy` describes the model and balances.
 
 2D-recycling
 ~~~~~~~~~~~~~~

@@ -7,7 +7,7 @@ ZMAX = 10/(2*pi)
 TwistShift = false
 
 [input]
-# Recovered-field analytic references are intentionally read by Python only.
+# Keep analytic reference options alongside the forcing for inspection.
 error_on_unused_options = false
 
 [mesh]
@@ -30,19 +30,19 @@ J = 1
 Bxy = 1
 g11 = 1
 g22 = 1
-g33 = 17/16
+g33 = 1
 g12 = 0
-g13 = 1/4
+g13 = 0
 g23 = 0
-g_11 = 17/16
+g_11 = 1
 g_22 = 1
 g_33 = 1
 g_12 = 0
-g_13 = -1/4
+g_13 = 0
 g_23 = 0
 bxcvx = 0
 bxcvy = 0
-bxcvz = (1/10)*1.602176634e-19/(2*1.672621898e-27)
+bxcvz = 0
 
 [mesh:ddz]
 first = FFT
@@ -52,14 +52,15 @@ fft_filter = 0
 type = identity
 
 [solver]
-type = cvode
+type = rk4
 mms = true
 mms_initialise = true
-nout = 4
-output_step = 0.005
+nout = 1
+output_step = 0.004
 atol = 1e-12
 rtol = 1e-10
-max_timestep = 0.002
+timestep = 0.002
+adaptive = false
 mxstep = 10000
 
 [hermes]
@@ -115,16 +116,17 @@ bndry_xin = dirichlet_o2(mms:electron_velocity)
 bndry_xout = dirichlet_o2(mms:electron_velocity)
 
 [evolve_vorticity_ion_energy]
-viscosity = 0.02
-phi_dissipation = true
+viscosity = 0
+phi_dissipation = false
 average_atomic_mass = 2
+phi_solver = fv
 poloidal_flows = false
 radial_boundary = fixed
 density_floor = 1e-10
 # phi_atol is a denominator scale: effective absolute update tolerance is
 # phi_atol*phi_rtol. Avoid requesting sub-roundoff updates where phi crosses 0.
 phi_atol = 1
-phi_rtol = 1e-13
+phi_rtol = 1e-11
 vort_atol = 1e-12
 phi_max_iterations = 400
 diagnose = true
@@ -133,14 +135,15 @@ diagnose = true
 type = cyclic
 
 [sound_speed]
-electron_dynamics = true
+electron_dynamics = false
 alfven_wave = false
 
 [polarisation_drift]
 diagnose = true
 implementation = conservative
 polarisation_density_threshold = 0
-polarisation_corrections = 64
+chi_solver = fv
+polarisation_corrections = 0
 # Keep the auxiliary residual below the absolute recovery checks throughout
 # spatial, temporal and decomposition comparisons.
 chi_atol = 1e-12

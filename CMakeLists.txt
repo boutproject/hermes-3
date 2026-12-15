@@ -440,113 +440,63 @@ if(HERMES_TESTS)
   set(HERMES_ENERGY_PYTHON
       "${Python3_EXECUTABLE}"
       CACHE FILEPATH "Python interpreter for xhermes integrated tests")
-  option(HERMES_ION_ENERGY_MMS "Register the long 3D ion-energy slab MMS" OFF)
   if(HERMES_ENERGY_PYTHON)
     execute_process(
       COMMAND "${HERMES_ENERGY_PYTHON}" -c "import xhermes.balance, boutdata"
       RESULT_VARIABLE ENERGY_IMPORT_STATUS
       ERROR_QUIET)
     if(ENERGY_IMPORT_STATUS EQUAL 0 AND NOT BOUT_USE_METRIC_3D)
-      hermes_add_integrated_test(
-        ion-energy-closed
-        INTERPRETER
-        ${HERMES_ENERGY_PYTHON}
-        FILES
-        ../ion_energy_test.py
-        ARGUMENTS
-        --exe
-        $<TARGET_FILE:${PROJECT_NAME}>)
-      set_tests_properties(
-        ion-energy-closed PROPERTIES PROCESSORS 2 TIMEOUT 60 LABELS
-                                     "integration;energy;ci")
-      hermes_add_integrated_test(
-        polarisation-density-limit
-        INTERPRETER
-        ${HERMES_ENERGY_PYTHON}
-        FILES
-        ../ion_energy_test.py
-        ../ion-energy-closed/data/BOUT.inp
-        ARGUMENTS
-        --exe
-        $<TARGET_FILE:${PROJECT_NAME}>)
-      set_tests_properties(
-        polarisation-density-limit PROPERTIES PROCESSORS 4 TIMEOUT 300 LABELS
-                                              "integration;energy;ci")
-      hermes_add_integrated_test(
-        fv-ion-energy
-        INTERPRETER
-        ${HERMES_ENERGY_PYTHON}
-        FILES
-        ../ion_energy_test.py
-        ARGUMENTS
-        --exe
-        $<TARGET_FILE:${PROJECT_NAME}>)
-      set_tests_properties(
-        fv-ion-energy PROPERTIES PROCESSORS 4 TIMEOUT 300 LABELS
-                                 "integration;energy;ci")
-      hermes_add_integrated_test(
-        floor-recovery
-        INTERPRETER
-        ${HERMES_ENERGY_PYTHON}
-        FILES
-        ../ion_energy_test.py
-        ARGUMENTS
-        --exe
-        $<TARGET_FILE:${PROJECT_NAME}>)
-      set_tests_properties(
-        floor-recovery PROPERTIES PROCESSORS 2 TIMEOUT 180 LABELS
-                                  "integration;energy;ci")
-      hermes_add_integrated_test(
-        radial-wall-boundary
-        INTERPRETER
-        ${HERMES_ENERGY_PYTHON}
-        FILES
-        ../ion_energy_test.py
-        ../fv-ion-energy/data/BOUT.inp
-        ARGUMENTS
-        --exe
-        $<TARGET_FILE:${PROJECT_NAME}>)
-      set_tests_properties(
-        radial-wall-boundary PROPERTIES PROCESSORS 8 TIMEOUT 600 LABELS
-                                        "integration;energy;ci")
-      hermes_add_integrated_test(
-        core-hybrid-diamagnetic
-        INTERPRETER
-        ${HERMES_ENERGY_PYTHON}
-        FILES
-        ../ion_energy_test.py
-        ../fv-ion-energy/data/BOUT.inp
-        ARGUMENTS
-        --exe
-        $<TARGET_FILE:${PROJECT_NAME}>)
-      set_tests_properties(
-        core-hybrid-diamagnetic PROPERTIES PROCESSORS 8 TIMEOUT 900 LABELS
-                                           "integration;energy;ci")
-      if(HERMES_ION_ENERGY_MMS)
+      # Native energy tests share hermes-3; no test-specific C++ executables.
+      foreach(ENERGY_TEST ion-energy-closed ion-energy-sources ion-energy-walls)
         hermes_add_integrated_test(
-          ion-energy-mms
+          ${ENERGY_TEST}
           INTERPRETER
           ${HERMES_ENERGY_PYTHON}
           FILES
           ../ion_energy_test.py
-          base.inp
-          mms.py
-          manufactured.py
-          analyse.py
           ARGUMENTS
           --exe
-          $<TARGET_FILE:${PROJECT_NAME}>
-          --levels
-          2
-          --verify)
-        set_tests_properties(
-          ion-energy-mms PROPERTIES PROCESSORS 2 TIMEOUT 36000 LABELS
-                                    "integration;energy;mms;validation")
+          $<TARGET_FILE:${PROJECT_NAME}>)
+        set_tests_properties(${ENERGY_TEST} PROPERTIES TIMEOUT 300 LABELS
+                                                       "integration;energy;ci")
+      endforeach()
+      set_tests_properties(ion-energy-closed PROPERTIES PROCESSORS 4)
+      set_tests_properties(ion-energy-sources PROPERTIES PROCESSORS 2)
+      set_tests_properties(ion-energy-walls PROPERTIES PROCESSORS 8)
+      if(HERMES_COPY_TESTS_TO_BUILD)
+        configure_file(
+          tests/integrated/ion-energy-closed/data/limited.inp
+          tests/integrated/ion-energy-closed/data/limited.inp COPYONLY)
       endif()
     else()
       message(
         STATUS
           "Ion-energy integrated tests require xhermes and standard metrics")
+    endif()
+  endif()
+  if(Python3_EXECUTABLE AND NOT BOUT_USE_METRIC_3D)
+    execute_process(
+      COMMAND "${Python3_EXECUTABLE}" -c "import boutdata, numpy"
+      RESULT_VARIABLE MMS_IMPORT_STATUS
+      ERROR_QUIET)
+    if(MMS_IMPORT_STATUS EQUAL 0)
+      hermes_add_integrated_test(
+        ion-energy-mms
+        INTERPRETER
+        ${Python3_EXECUTABLE}
+        FILES
+        run_scan.py
+        analyse.py
+        ARGUMENTS
+        --exe
+        $<TARGET_FILE:${PROJECT_NAME}>
+        --levels
+        2)
+      set_tests_properties(
+        ion-energy-mms PROPERTIES PROCESSORS 1 TIMEOUT 300 LABELS
+                                  "integration;energy;mms;ci")
+    else()
+      message(STATUS "Ion-energy MMS requires boutdata and numpy")
     endif()
   endif()
   hermes_add_integrated_test(2D-recycling CONFLICTS BOUT_USE_METRIC_3D)
@@ -573,27 +523,6 @@ if(HERMES_TESTS)
 
   option(HERMES_UNIT_TESTS "Build the unit tests" ON)
   option(HERMES_DIVOPS_MMS_TESTS "Build the differential operator MMS tests" ON)
-
-  add_executable(hermes_fv_xz_solver_test
-                 tests/integrated/fv-xz-solver/solver.cxx)
-  target_link_libraries(hermes_fv_xz_solver_test PRIVATE bout++::bout++
-                                                         hermes-3-lib)
-  if(Python3_EXECUTABLE)
-    set(FV_METRIC_ARGUMENTS)
-    if(BOUT_USE_METRIC_3D)
-      list(APPEND FV_METRIC_ARGUMENTS --metric3d)
-    endif()
-    hermes_add_integrated_test(
-      fv-xz-solver
-      INTERPRETER
-      ${Python3_EXECUTABLE}
-      ARGUMENTS
-      --exe
-      $<TARGET_FILE:hermes_fv_xz_solver_test>
-      ${FV_METRIC_ARGUMENTS})
-    set_tests_properties(fv-xz-solver PROPERTIES PROCESSORS 4 TIMEOUT 300
-                                                 LABELS "integration;energy;ci")
-  endif()
 
   if(HERMES_UNIT_TESTS OR HERMES_DIVOPS_MMS_TESTS)
     if(NOT BOUT_TESTS)

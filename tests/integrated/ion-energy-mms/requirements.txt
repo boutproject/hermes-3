@@ -1,4 +1,7 @@
-sympy
+# Runtime: the usual integrated-test dependencies.
 boutdata
-xhermes
+numpy
+# Optional plot generation:
 matplotlib
+# Optional analytic input regeneration:
+sympy
