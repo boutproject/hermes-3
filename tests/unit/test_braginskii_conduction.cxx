@@ -113,6 +113,12 @@ TEST_F(BraginskiiConductionTest, ConductionGradientScaling) {
   component.transform(state1);
   component.transform(state2);
 
+  Options output = output_base.copy();
+  component.outputVars(output);
+  EXPECT_NEAR(
+      output["balance_braginskii_conduction_ion_energy_out_conduction"].as<BoutReal>(),
+      -DomainBalance::integral(this->getDeriv(state2)), 1e-12);
+
   Field3D conduction0 = this->getDeriv(state0);
   Field3D conduction1 = this->getDeriv(state1);
   Field3D conduction2 = this->getDeriv(state2);

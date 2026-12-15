@@ -12,6 +12,7 @@ DiamagneticDrift::DiamagneticDrift(std::string name, Options& alloptions,
     : NamedComponent(name, {readIfSet("species:{all_species}:{input}"),
                             readWrite("species:{all_species}:{output}")}) {
 
+  component_name = name;
   // Get options for this component
   auto& options = alloptions[name];
   const auto* coord = mesh->getCoordinates();
@@ -87,11 +88,21 @@ DiamagneticDrift::DiamagneticDrift(std::string name, Options& alloptions,
 }
 
 void DiamagneticDrift::transform_impl(GuardedOptions& state) {
+  balance.clear();
   // Iterate through all subsections
   GuardedOptions allspecies = state["species"];
 
   for (auto& kv : allspecies.getChildren()) {
     GuardedOptions species = allspecies[kv.first]; // Note: Need non-const
+    const auto removeParticles = [&](const Field3D& sink) {
+      subtract(species["density_source"], sink);
+      balance.set("particles_" + kv.first, "out_diamagnetic", sink);
+    };
+    const auto removeEnergy = [&](const Field3D& sink) {
+      subtract(species["energy_source"], sink);
+      balance.add(kv.first == "e" ? "thermal_e" : "ion_energy", "out_diamagnetic",
+                  DomainBalance::integral(sink));
+    };
 
     if (!(species.isSet("charge") and species.isSet("temperature"))) {
       continue; // Skip, go to next species
@@ -111,8 +122,7 @@ void DiamagneticDrift::transform_impl(GuardedOptions& state) {
       auto N = GET_VALUE(Field3D, species["density"]);
       if (mesh->isFci()) {
 
-        subtract(species["density_source"],
-                 2 * bracket(logB, T * N / q, BRACKET_ARAKAWA) * bracket_factor);
+        removeParticles(2 * bracket(logB, T * N / q, BRACKET_ARAKAWA) * bracket_factor);
 
       } else {
         // Divergence form: Div(n v_D)
@@ -120,8 +130,7 @@ void DiamagneticDrift::transform_impl(GuardedOptions& state) {
         // Gradient form: Curlb_B dot Grad(N T / q)
         Field3D grad_form = Curlb_B * Grad(N * T / q);
 
-        subtract(species["density_source"],
-                 diamag_form * div_form + (1. - diamag_form) * grad_form);
+        removeParticles(diamag_form * div_form + (1. - diamag_form) * grad_form);
       }
     }
 
@@ -129,15 +138,14 @@ void DiamagneticDrift::transform_impl(GuardedOptions& state) {
       auto P = get<Field3D>(species["pressure"]);
       if (mesh->isFci()) {
 
-        subtract(species["energy_source"], (5.0 / 2.0) * 2.0
-                                               * bracket(logB, T * P / q, BRACKET_ARAKAWA)
-                                               * bracket_factor);
+        removeEnergy((5.0 / 2.0) * 2.0 * bracket(logB, T * P / q, BRACKET_ARAKAWA)
+                     * bracket_factor);
 
       } else {
         Field3D div_form = FV::Div_f_v(P, vD, bndry_flux);
         Field3D grad_form = Curlb_B * Grad(P * T / q);
-        subtract(species["energy_source"],
-                 (5. / 2) * (diamag_form * div_form + (1. - diamag_form) * grad_form));
+        removeEnergy((5. / 2)
+                     * (diamag_form * div_form + (1. - diamag_form) * grad_form));
       }
     }
 
