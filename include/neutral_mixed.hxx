@@ -74,7 +74,7 @@ private:
   bool sheath_ydown, sheath_yup;
   bool sheath_fci;
   bool zero_sheath_conductivity, zero_sheath_viscosity;
-  bool isMMS;             ///< Flag to turn of certain code that destroys MMS convergence
+  bool is_mms;            ///< Flag to turn of certain code that destroys MMS convergence
   BoutReal density_floor; ///< Minimum Nn used when dividing NVn by Nn to get Vn.
   BoutReal temperature_floor;
   BoutReal pressure_floor; ///< Minimum Pn used when dividing Pn by Nn to get Tn.

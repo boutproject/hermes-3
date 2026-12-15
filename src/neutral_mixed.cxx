@@ -93,9 +93,9 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
 
   auto& options = alloptions[name];
 
-  isMMS = alloptions["solver"]["mms"]
-              .doc("Is this MMS? Turns off certain code that destroys MMS convergence!")
-              .withDefault<bool>(false);
+  is_mms = alloptions["solver"]["mms"]
+               .doc("Is this MMS? Turns off certain code that destroys MMS convergence!")
+               .withDefault<bool>(false);
 
   // Evolving variables e.g name is "h" or "h+"
   solver->add(Nn, std::string("N") + name);
@@ -370,7 +370,7 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
   // Otherwise the sources are double-counter
   // Allow the user to override the source
   density_source =
-      isMMS
+      is_mms
           ? Field3D{0.0}
           : alloptions[std::string("N") + name]["source"]
                     .doc("Source term in ddt(N" + name + std::string("). Units [m^-3/s]"))
@@ -382,23 +382,23 @@ NeutralMixed::NeutralMixed(const std::string& name, Options& alloptions, Solver*
   pressure_source = 0.0;
   mesh->get(pressure_source, std::string("P") + name + "_src");
   // Allow the user to override the source
-  pressure_source = isMMS ? Field3D{0.0}
-                          : alloptions[std::string("P") + name]["source"]
-                                    .doc(std::string("Source term in ddt(P") + name
-                                         + std::string("). Units [N/m^2/s]"))
-                                    .withDefault(pressure_source)
-                                / pressure_norm;
+  pressure_source = is_mms ? Field3D{0.0}
+                           : alloptions[std::string("P") + name]["source"]
+                                     .doc(std::string("Source term in ddt(P") + name
+                                          + std::string("). Units [N/m^2/s]"))
+                                     .withDefault(pressure_source)
+                                 / pressure_norm;
   // Try to read the momentum source from the mesh
   momentum_source = 0.0;
   mesh->get(momentum_source, fmt::format("NV{}_src", name));
   // Allow the user to override the source
   momentum_source =
-      isMMS ? Field3D{0.0}
-            : alloptions[fmt::format("NV{}", name)]["source"]
-                      .doc(fmt::format("Source term in ddt(NV{}). Units [kg m^-2 s^-2]",
-                                       name))
-                      .withDefault(momentum_source)
-                  / momentum_norm;
+      is_mms ? Field3D{0.0}
+             : alloptions[fmt::format("NV{}", name)]["source"]
+                       .doc(fmt::format("Source term in ddt(NV{}). Units [kg m^-2 s^-2]",
+                                        name))
+                       .withDefault(momentum_source)
+                   / momentum_norm;
   // need some normalisation convention here
 
   // Default base boundary condition definition
@@ -503,7 +503,7 @@ void NeutralMixed::transform_impl(GuardedOptions& state) {
   Tn = Pn / Nnlim;
   Vn = NVn / (AA * Nnlim);
 
-  if (!isMMS) {
+  if (!is_mms) {
     Tn.applyBoundary();
     Vn.applyBoundary();
     NVn.applyBoundary();
@@ -635,7 +635,7 @@ void NeutralMixed::finally(const Options& state) {
   Pnlim = softFloor(Pn, pressure_floor);
   logPnlim = log(Pnlim);
 
-  if (!isMMS) {
+  if (!is_mms) {
     logPnlim.applyBoundary();
   }
 
@@ -873,7 +873,7 @@ void NeutralMixed::finally(const Options& state) {
   }
 
   // Communicate Dnn before potentially using it to derive kappa and eta
-  if (!isMMS) {
+  if (!is_mms) {
     Dnn.applyBoundary();
   }
 
@@ -901,7 +901,7 @@ void NeutralMixed::finally(const Options& state) {
 
   // Apply boundary conditions
   // Note: these are defined using .setBoundary() in constructor
-  if (!isMMS) {
+  if (!is_mms) {
     kappa_n_unlimited.applyBoundary();
     kappa_n_perp.applyBoundary();
     kappa_n_par.applyBoundary();
@@ -943,7 +943,7 @@ void NeutralMixed::finally(const Options& state) {
   DnnPn = Dnn * Pnlim;
   DnnNVn = Dnn * NVn;
 
-  if (!isMMS) {
+  if (!is_mms) {
     DnnPn.applyBoundary();
     DnnNn.applyBoundary();
     DnnNVn.applyBoundary();
@@ -1086,7 +1086,7 @@ void NeutralMixed::finally(const Options& state) {
     // Neutral momentum
     TRACE("Neutral momentum");
     // Numerical dissipation does not converge 2nd order in Fci
-    if (isMMS && mesh->isFci()) {
+    if (is_mms && mesh->isFci()) {
       ddt(NVn) = -Div_par(NVn * Vn);
     } else {
       ddt(NVn) = -AA
