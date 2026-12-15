@@ -56,6 +56,53 @@ TEST_F(NeutralMixedTest, CreateComponentEvolveMomentumFalse) {
   EXPECT_TRUE(state.isSet("Pd"));
   EXPECT_FALSE(state.isSet("NVd"));
 }
+// The preconditioner options are checked when the component is created
+TEST_F(NeutralMixedTest, PreconSchurUnknownThrows) {
+  FakeSolver solver;
+
+  Options options{
+      {"units",
+       {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}, {"meters", 1.0}}},
+      {"d",
+       {{"type", "neutral_mixed"},
+        {"AA", 2.0},
+        {"precondition", true},
+        {"precon_schur", "no_such_form"}}}};
+  EXPECT_THROW(NeutralMixed("d", options, &solver), BoutException);
+}
+
+TEST_F(NeutralMixedTest, PreconSolverUnknownThrows) {
+  FakeSolver solver;
+
+  Options options{
+      {"units",
+       {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}, {"meters", 1.0}}},
+      {"d",
+       {{"type", "neutral_mixed"},
+        {"AA", 2.0},
+        {"precondition", true},
+        {"precon_schur", "quadratic"},
+        {"precon_solver", "no_such_solver"}}}};
+  EXPECT_THROW(NeutralMixed("d", options, &solver), BoutException);
+}
+
+TEST_F(NeutralMixedTest, CreateComponentQuadratic) {
+  FakeSolver solver;
+
+  Options options{
+      {"units",
+       {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}, {"meters", 1.0}}},
+      {"d",
+       {{"type", "neutral_mixed"},
+        {"AA", 2.0},
+        {"precondition", true},
+        {"precon_schur", "quadratic"},
+        {"precon_momentum", true}}}};
+  NeutralMixed component("d", options, &solver);
+
+  EXPECT_EQ(options["d"]["precon_solver"].as<std::string>(), "radial");
+}
+
 // Transform test checking only that the state has data set in
 // the the required auxiliary variables. Note that boundary conditions
 // are also set in the evolved variables.
