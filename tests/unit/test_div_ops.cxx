@@ -81,7 +81,7 @@ public:
                    * (std::cos(z) + 0.4 * std::sin(2. * z + 0.3 * x));
     });
   }
-  ~DivOpsFCITest() override { setFciExbScheme(FciExbScheme::arakawa); }
+  ~DivOpsFCITest() override { setFciExbScheme(FciExbScheme::upwind); }
 
   /// sum over the domain of J dx dz a b, relative to the sum of J dx dz |a b|
   static BoutReal relativeIntegral(const Field3D& a, const Field3D& b) {
@@ -99,12 +99,13 @@ public:
   Field3D n, phi;
 };
 
-TEST_F(DivOpsFCITest, ArakawaIsDefault) {
-  EXPECT_EQ(fciExbScheme(), FciExbScheme::arakawa);
+TEST_F(DivOpsFCITest, UpwindIsDefault) {
+  EXPECT_EQ(fciExbScheme(), FciExbScheme::upwind);
 }
 
 TEST_F(DivOpsFCITest, ArakawaConservesParticles) {
   // No flux through the radial boundaries: the volume integral vanishes for any n and phi
+  setFciExbScheme(FciExbScheme::arakawa);
   const Field3D div = Div_n_bxGrad_f_B_XPPM(n, n * phi, false);
   EXPECT_LT(std::abs(relativeIntegral(div, Field3D{1.0})), 1e-13);
 }
@@ -113,6 +114,7 @@ TEST_F(DivOpsFCITest, ArakawaConservesEnergy) {
   // E x B energy: integral of phi Div(n v_E) vanishes when phi does not vary along
   // the radial boundaries (on the cells next to them). The upwind scheme fails this
   // check (2.5e-2 with these fields)
+  setFciExbScheme(FciExbScheme::arakawa);
   const Field3D div = Div_n_bxGrad_f_B_XPPM(n, phi, false);
   EXPECT_LT(std::abs(relativeIntegral(div, Field3D{1.0})), 1e-13);
   EXPECT_LT(std::abs(relativeIntegral(div, phi)), 1e-13);

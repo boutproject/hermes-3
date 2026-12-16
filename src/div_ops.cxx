@@ -112,7 +112,7 @@ void MC(Stencil1D& n) {
 
 namespace {
 /// Scheme of Div_n_bxGrad_f_B_XPPM on FCI meshes
-FciExbScheme fci_exb_scheme = FciExbScheme::arakawa;
+FciExbScheme fci_exb_scheme = FciExbScheme::upwind;
 
 /// f without parallel slices (shares the data of f)
 Field3D withoutSlices(const Field3D& f) {
