@@ -68,15 +68,15 @@ FciExbScheme fciExbScheme();
  *
  * FCI meshes: one of three schemes, chosen by setFciExbScheme:
  *
- *   arakawa (default)  -(1/J) [K n, f]  with  K = sqrt(g_22) / B
+ *   upwind (default)  finite volume fluxes through the cell faces, with face
+ *       values of n from an upwind MC-limited reconstruction. Second order where
+ *       the fields are smooth. Conserves n; the limiter dissipates E x B energy.
+ *
+ *   arakawa  -(1/J) [K n, f]  with  K = sqrt(g_22) / B
  *       where [a, b] is the Arakawa bracket in index space in each X-Z plane.
  *       Second order. Conserves n, and the E x B energy: the volume integral of
  *       f Div(n b x Grad(f) / B) vanishes to round-off when f does not vary along
  *       the radial boundaries (on the cells next to them). No numerical dissipation.
- *
- *   upwind  finite volume fluxes through the cell faces, with face values of n
- *       from an upwind MC-limited reconstruction. Second order where the fields
- *       are smooth. Conserves n; the limiter dissipates E x B energy.
  *
  *   centred  the same finite volume fluxes, with the face value of n the mean of
  *       the two cells sharing the face. Second order. Conserves n; the E x B

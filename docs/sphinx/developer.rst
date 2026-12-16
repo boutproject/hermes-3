@@ -1431,7 +1431,14 @@ All components advect with the E x B drift through one function,
 plane. The option ``hermes:fci_exb_scheme`` sets the scheme for all
 components:
 
-``arakawa`` (default)
+``upwind`` (default)
+   Finite volume: :math:`\phi` on the cell corners gives the velocities on
+   the faces, and the face values of :math:`n` come from an upwind
+   reconstruction with the MC slope limiter. Second order where the fields are
+   smooth. It conserves particles; the limiter dissipates E x B energy at the
+   grid scale.
+
+``arakawa``
    Flux form
 
    .. math::
@@ -1449,15 +1456,8 @@ components:
    simulation needs explicit dissipation at the grid scale (for example
    ``hyper_z`` in the vorticity component).
 
-``upwind``
-   Finite volume: :math:`\phi` on the cell corners gives the velocities on
-   the faces, and the face values of :math:`n` come from an upwind
-   reconstruction with the MC slope limiter. Second order where the fields are
-   smooth. It conserves particles; the limiter dissipates E x B energy at the
-   grid scale.
-
 ``centred``
-   The same finite volume fluxes, with the face value of :math:`n` the mean of
+   The finite volume fluxes of ``upwind``, with the face value of :math:`n` the mean of
    the two cells sharing the face. Second order. It conserves particles, and the
    E x B energy only to the truncation error. Like ``arakawa`` it adds no
    numerical dissipation.

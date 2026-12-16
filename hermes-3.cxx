@@ -199,12 +199,13 @@ int Hermes::init(bool restarting) {
   // FCI meshes: E x B advection scheme, the same in all components (see div_ops.hxx)
   setFciExbScheme(FciExbSchemeFromString(
       options["fci_exb_scheme"]
-          .doc("FCI meshes: E x B advection scheme in all components. arakawa: flux "
-               "form -(1/J)[K n, phi], K = sqrt(g_22)/B, with the Arakawa bracket; "
-               "conserves particles and E x B energy. upwind: finite volume with "
-               "MC-limited upwind face values; dissipative. centred: finite volume "
-               "with the mean of the two cells as face value; conserves particles")
-          .withDefault(toString(FciExbScheme::arakawa))));
+          .doc("FCI meshes: E x B advection scheme in all components. upwind "
+               "(default): finite volume with MC-limited upwind face values; "
+               "dissipative. arakawa: flux form -(1/J)[K n, phi], K = sqrt(g_22)/B, "
+               "with the Arakawa bracket; conserves particles and E x B energy. "
+               "centred: finite volume with the mean of the two cells as face value; "
+               "conserves particles")
+          .withDefault(toString(FciExbScheme::upwind))));
 
   Cs0 = sqrt(SI::qe * Tnorm / SI::Mp); // Reference sound speed [m/s]
   Omega_ci = SI::qe * Bnorm / SI::Mp;  // Ion cyclotron frequency [1/s]
