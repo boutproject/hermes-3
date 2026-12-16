@@ -77,7 +77,7 @@ public:
       return 0.3 + std::cos(0.7 * i.x() + 2. * z);
     });
   }
-  ~DiamagneticDriftFCITest() override { setFciExbScheme(FciExbScheme::arakawa); }
+  ~DiamagneticDriftFCITest() override { setFciExbScheme(FciExbScheme::upwind); }
 
   /// Metric with the given g_22 and the fixture's J and B, so that
   /// K = sqrt(g_22) / B and J vary on every X-Z plane

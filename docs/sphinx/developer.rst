@@ -1492,8 +1492,8 @@ momentum) is the E x B operator with :math:`2Tf/q` in place of :math:`n` and
    \nabla\cdot\left(f\mathbf{v}_d\right) =
    \frac{2}{J}\left[\ln B, \frac{K T f}{q}\right]
 
-which conserves :math:`f`, as does ``centred``. With ``upwind`` the previous
-form :math:`(2K/J)\left[\ln B, Tf/q\right]` is kept, with :math:`K` outside
+which conserves :math:`f`, as does ``centred``. With ``upwind``, the default,
+the previous form :math:`(2K/J)\left[\ln B, Tf/q\right]` is kept, with :math:`K` outside
 the bracket. That advective form does not conserve :math:`f` where :math:`K`
 varies in the X-Z plane; the two forms are the same when :math:`K` is constant.
 The unit tests ``DiamagneticDriftFCITest`` check that the volume integrals of
