@@ -316,7 +316,7 @@ RelaxPotential::RelaxPotential(std::string name, Options& alloptions, Solver* so
 
   if (mesh->isFci()) {
     // Use dagp operator when FCI
-    dagp_op = FCI::getDagp_fv(mesh, Lnorm);
+    dagp_op = FV::Div_a_Grad_perp_FCI::create(mesh, Lnorm);
 
     const auto coord = mesh->getCoordinates();
     // Note: This is 1 for a Clebsch coordinate system

@@ -7,6 +7,9 @@
 
 #include <bout/bout_types.hxx>
 #include <bout/coordinates.hxx>
+#include <bout/field3d.hxx>
+#include <bout/fv_ops.hxx>
+#include <bout/metric_tensor.hxx>
 #include <bout/options.hxx>
 #include <bout/vector2d.hxx>
 #include <bout/vectormetric.hxx>
@@ -178,7 +181,7 @@ private:
 
   bool diagnose; ///< Output additional diagnostics?
 
-  std::shared_ptr<FCI::dagp_fv> dagp_op; ///< Perp. diffusion operator for Fci
+  std::shared_ptr<FV::Div_a_Grad_perp_FCI> dagp_op; ///< Perp. diffusion operator for Fci
   Coordinates::FieldMetric
       bracket_factor; ///< For non-Clebsch coordinate systems (e.g. FCI)
 
