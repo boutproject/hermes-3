@@ -1285,7 +1285,9 @@ Drifts and transport
 --------------------
 
 The ExB drift is included in the density, momentum and pressure evolution equations if
-potential is calculated. Other drifts can be added with the following components.
+potential is calculated. On FCI meshes the option ``hermes:fci_exb_scheme`` chooses
+its numerical scheme (see :ref:`subsubsec-fci-exb`). Other drifts can be added with
+the following components.
 
 diamagnetic_drift
 ~~~~~~~~~~~~~~~~~
