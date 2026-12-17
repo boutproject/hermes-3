@@ -106,6 +106,7 @@ def plot_convergence(directory, rows):
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.ticker import NullFormatter
 
     fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
     for field in FIELDS:
@@ -123,9 +124,13 @@ def plot_convergence(directory, rows):
                 ylabel=r"Normalised $L_2$ error"
                 if norm == "l2"
                 else r"Normalised $L_\infty$ error",
-                title=f"t = {group[-1]['time']:g}",
             )
+    sizes = sorted({int(row["nx"]) for row in rows}, reverse=True)
     for ax in axes:
+        ax.set_xticks(
+            [10 / size for size in sizes], [rf"$L_x / {size}$" for size in sizes]
+        )
+        ax.xaxis.set_minor_formatter(NullFormatter())
         ax.grid(True, which="both", alpha=0.3)
     axes[-1].legend(fontsize="small", loc="center left", bbox_to_anchor=(1.02, 0.5))
     fig.savefig(directory / "convergence.pdf")
