@@ -1437,33 +1437,29 @@ from continuum covariant derivatives in
 ``tests/unit/generate_reynolds_reference.py``; it does not duplicate a discrete
 operator.
 
-Four integrated tests use the normal ``hermes-3`` executable:
+Two integrated tests use the normal ``hermes-3`` executable:
 
 - ``ion-energy-mms`` runs two 3D slab resolutions in CI and checks total-ion-energy
   convergence with two ion species and evolved parallel dynamics. Committed
   analytic forcing requires no custom executable or runtime SymPy. Separate
   ``run_scan.py`` and ``analyse.py`` scripts support larger scans and plots.
-- ``ion-energy-closed`` checks closed energy/particle conservation, solver
-  agreement, diagnostics and active/inactive density-limited polarisation
-  transport, including a combined X/Y MPI decomposition.
-- ``ion-energy-sources`` checks restoring sources, raw thermal deficits and
+- ``ion-energy`` runs three input groups. The closed group checks energy/particle
+  conservation, solver agreement, diagnostics and active/inactive density-limited
+  polarisation transport, including a combined X/Y MPI decomposition.
+  The sources group checks restoring sources, raw thermal deficits and
   global particle/energy accounting, including moving-ion collision ceilings.
-- ``ion-energy-walls`` checks core closures and wall work, nonorthogonal
+  The walls group checks core closures and wall work, nonorthogonal
   geometry, diamagnetic targets, shifted coordinates and restart state.
 
-The old ``fv-ion-energy`` and ``polarisation-density-limit`` matrices are
-consolidated into ``ion-energy-closed``. ``floor-recovery`` becomes
-``ion-energy-sources``; the two core/radial wall tests become
-``ion-energy-walls``. The standalone ``fv-xz-solver`` executable is removed:
 FV inversion is exercised through production recovery, its startup forward/
-inverse self-check and the existing unit tests. These layers check different
+inverse self-check and the C++ unit tests. These layers check different
 properties; a convergence test alone does not establish conservation or wall
 closure.
 
 Runners retain native inputs, outputs and logs. The MMS needs boutdata and
-NumPy, with Matplotlib only for plotting; the other tests use xhermes on its
+NumPy, with Matplotlib only for plotting; ``ion-energy`` uses xhermes on its
 ``total-energy`` branch. Each test directory has a README with commands and
-coverage. The :ref:`2D-energy scan <subsec-2d-energy-comparison>` remains an
+coverage. The :ref:`2D-energy scan <subsec-2d-energy-comparison>` is an
 example; :ref:`sec-evolve_vorticity_ion_energy` describes the model and balances.
 
 2D-recycling

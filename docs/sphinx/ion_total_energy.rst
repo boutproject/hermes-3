@@ -1081,10 +1081,10 @@ reporting split of the existing total transport, not an additional power loss.
 Validation
 ----------
 
-The integrated ``radial-wall-boundary`` test runs ``hermes-3`` on a mesh with core,
-private-flux and outer-wall regions. It compares recovered fields between the
-default, adaptive and unrelaxed modes and across MPI decompositions.
-It also checks core wall rates and current, restart projection, no-core fallback,
-and energy balance with full diagnostics disabled.
+The integrated ``ion-energy`` test uses ``hermes-3`` to check closed conservation,
+recovery sources and wall/target boundaries. Its wall cases cover core,
+private-flux and outer-wall regions, nonorthogonal and shifted geometry,
+MPI decompositions and checkpoint restart. Checks include energy and particle
+ledgers, diamagnetic summation by parts and summed wall work.
 
 See :ref:`subsec-ion-energy-tests` for property and continuum coverage.

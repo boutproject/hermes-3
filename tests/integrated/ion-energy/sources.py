@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """Recovery of raw deficits, global source accounting and MPI agreement."""
 
-import sys
 from pathlib import Path
 
 import netCDF4
 import numpy as np
 import xhermes
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ion_energy_test import launch, parser
 
 HERE = Path(__file__).resolve().parent
@@ -22,7 +19,7 @@ def run(label, nproc, diagnose=True):
             f"{c}:diagnose=false"
             for c in ("e", "d+", "evolve_vorticity_ion_energy", "polarisation_drift")
         ]
-    path = launch(args, label, HERE / "data/BOUT.inp", overrides, nproc=nproc)
+    path = launch(args, label, HERE / "data/sources.inp", overrides, nproc=nproc)
     with xhermes.open(
         path, unnormalise=False, keep_xboundaries=False, keep_yboundaries=False
     ) as saved:
@@ -93,7 +90,7 @@ def run_kinetic(label, nproc):
         f"braginskii_collisions:ei_frequency_ceiling={ceiling}",
         "braginskii_collisions:diagnose=true",
     ]
-    path = launch(args, label, HERE / "data/BOUT.inp", overrides, nproc=nproc)
+    path = launch(args, label, HERE / "data/sources.inp", overrides, nproc=nproc)
     with xhermes.open(
         path, unnormalise=False, keep_xboundaries=False, keep_yboundaries=False
     ) as saved:

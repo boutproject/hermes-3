@@ -47,6 +47,9 @@ independently and writes `errors.csv`, including adjacent orders, and optionally
 `convergence.pdf`.
 Failed convergence retains these reports and returns a failing exit status.
 The normal run needs boutdata and NumPy; plotting additionally needs Matplotlib.
+CTest runs `runtest` with `python` from `PATH` and passes the built `hermes-3`
+executable. Direct runs default to `../../../hermes-3` relative to the test
+directory. It is disabled for `BOUT_USE_METRIC_3D`.
 
 To regenerate and verify the analytic input:
 

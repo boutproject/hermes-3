@@ -3,14 +3,11 @@
 
 import shlex
 import shutil
-import sys
 from pathlib import Path
 
 import numpy as np
 import xhermes
 from boututils.run_wrapper import launch_safe
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ion_energy_test import launch, parser
 
 HERE = Path(__file__).resolve().parent
@@ -21,7 +18,7 @@ cli.add_argument(
     help="Also check individual core controls and unshifted closed targets",
 )
 args = cli.parse_args()
-template = HERE / "data/BOUT.inp"
+template = HERE / "data/walls.inp"
 HYBRID = (
     "evolve_vorticity_ion_energy:core_psi_wall=surface_mean_dc",
     "evolve_vorticity_ion_energy:core_diamagnetic_face=surface_mean",

@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """Closed two-ion energy/particle conservation and diagnostic independence."""
 
-import sys
 from pathlib import Path
 
 import netCDF4
 import numpy as np
 import xhermes
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ion_energy_test import launch, parser
 
 HERE = Path(__file__).resolve().parent

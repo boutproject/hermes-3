@@ -329,8 +329,8 @@ if(HERMES_TESTS)
   #
   # * CONFLICTS: list of variables that must be false to enable test
   function(hermes_add_integrated_test TESTNAME)
-    set(oneValueArgs DOWNLOAD DOWNLOAD_NAME TEST_EXECUTABLE INTERPRETER)
-    set(multiValueArgs REQUIRES CONFLICTS ARGUMENTS FILES)
+    set(oneValueArgs DOWNLOAD DOWNLOAD_NAME TEST_EXECUTABLE)
+    set(multiValueArgs REQUIRES CONFLICTS ARGUMENTS)
     cmake_parse_arguments(HERMES_TEST_OPTIONS "${options}" "${oneValueArgs}"
                           "${multiValueArgs}" ${ARGN})
 
@@ -367,11 +367,6 @@ if(HERMES_TESTS)
         ${INT_TEST_SRC}/${HERMES_TEST_OPTIONS_TEST_EXECUTABLE}
         ${INT_TEST_DEST}/${HERMES_TEST_OPTIONS_TEST_EXECUTABLE} COPYONLY)
 
-      foreach(TEST_FILE IN LISTS HERMES_TEST_OPTIONS_FILES)
-        configure_file(${INT_TEST_SRC}/${TEST_FILE}
-                       ${INT_TEST_DEST}/${TEST_FILE} COPYONLY)
-      endforeach()
-
       if(EXISTS ${INT_TEST_SRC}/data/BOUT.inp)
         configure_file(${INT_TEST_SRC}/data/BOUT.inp
                        ${INT_TEST_DEST}/data/BOUT.inp COPYONLY)
@@ -386,10 +381,8 @@ if(HERMES_TESTS)
     add_test(
       NAME ${TESTNAME}
       WORKING_DIRECTORY ${INT_TEST_DEST}
-      COMMAND
-        ${HERMES_TEST_OPTIONS_INTERPRETER}
-        ${INT_TEST_DEST}/${HERMES_TEST_OPTIONS_TEST_EXECUTABLE}
-        ${HERMES_TEST_OPTIONS_ARGUMENTS})
+      COMMAND ${INT_TEST_DEST}/${HERMES_TEST_OPTIONS_TEST_EXECUTABLE}
+              ${HERMES_TEST_OPTIONS_ARGUMENTS})
     set_tests_properties(${TESTNAME} PROPERTIES LABELS integration)
 
     if(HERMES_TEST_OPTIONS_DOWNLOAD)
@@ -436,68 +429,16 @@ if(HERMES_TESTS)
                              BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(collfreq-multispecies CONFLICTS BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(2D-production CONFLICTS BOUT_USE_METRIC_3D)
-  find_package(Python3 COMPONENTS Interpreter)
-  set(HERMES_ENERGY_PYTHON
-      "${Python3_EXECUTABLE}"
-      CACHE FILEPATH "Python interpreter for xhermes integrated tests")
-  if(HERMES_ENERGY_PYTHON)
-    execute_process(
-      COMMAND "${HERMES_ENERGY_PYTHON}" -c "import xhermes.balance, boutdata"
-      RESULT_VARIABLE ENERGY_IMPORT_STATUS
-      ERROR_QUIET)
-    if(ENERGY_IMPORT_STATUS EQUAL 0 AND NOT BOUT_USE_METRIC_3D)
-      # Native energy tests share hermes-3; no test-specific C++ executables.
-      foreach(ENERGY_TEST ion-energy-closed ion-energy-sources ion-energy-walls)
-        hermes_add_integrated_test(
-          ${ENERGY_TEST}
-          INTERPRETER
-          ${HERMES_ENERGY_PYTHON}
-          FILES
-          ../ion_energy_test.py
-          ARGUMENTS
-          --exe
-          $<TARGET_FILE:${PROJECT_NAME}>)
-        set_tests_properties(${ENERGY_TEST} PROPERTIES TIMEOUT 300 LABELS
-                                                       "integration;energy;ci")
-      endforeach()
-      set_tests_properties(ion-energy-closed PROPERTIES PROCESSORS 4)
-      set_tests_properties(ion-energy-sources PROPERTIES PROCESSORS 2)
-      set_tests_properties(ion-energy-walls PROPERTIES PROCESSORS 8)
-      if(HERMES_COPY_TESTS_TO_BUILD)
-        configure_file(
-          tests/integrated/ion-energy-closed/data/limited.inp
-          tests/integrated/ion-energy-closed/data/limited.inp COPYONLY)
-      endif()
-    else()
-      message(
-        STATUS
-          "Ion-energy integrated tests require xhermes and standard metrics")
-    endif()
-  endif()
-  if(Python3_EXECUTABLE AND NOT BOUT_USE_METRIC_3D)
-    execute_process(
-      COMMAND "${Python3_EXECUTABLE}" -c "import boutdata, numpy"
-      RESULT_VARIABLE MMS_IMPORT_STATUS
-      ERROR_QUIET)
-    if(MMS_IMPORT_STATUS EQUAL 0)
-      hermes_add_integrated_test(
-        ion-energy-mms
-        INTERPRETER
-        ${Python3_EXECUTABLE}
-        FILES
-        run_scan.py
-        analyse.py
-        ARGUMENTS
-        --exe
-        $<TARGET_FILE:${PROJECT_NAME}>
-        --levels
-        2)
-      set_tests_properties(
-        ion-energy-mms PROPERTIES PROCESSORS 1 TIMEOUT 300 LABELS
-                                  "integration;energy;mms;ci")
-    else()
-      message(STATUS "Ion-energy MMS requires boutdata and numpy")
-    endif()
+  hermes_add_integrated_test(ion-energy CONFLICTS BOUT_USE_METRIC_3D ARGUMENTS
+                             --exe $<TARGET_FILE:${PROJECT_NAME}>)
+  hermes_add_integrated_test(ion-energy-mms CONFLICTS BOUT_USE_METRIC_3D
+                             ARGUMENTS --exe $<TARGET_FILE:${PROJECT_NAME}>)
+  if(NOT BOUT_USE_METRIC_3D)
+    set_tests_properties(ion-energy PROPERTIES PROCESSORS 8 TIMEOUT 900 LABELS
+                                               "integration;energy;ci")
+    set_tests_properties(
+      ion-energy-mms PROPERTIES PROCESSORS 1 TIMEOUT 300 LABELS
+                                "integration;energy;mms;ci")
   endif()
   hermes_add_integrated_test(2D-recycling CONFLICTS BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(examples CONFLICTS BOUT_USE_METRIC_3D)

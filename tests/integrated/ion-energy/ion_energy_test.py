@@ -11,8 +11,8 @@ from boututils.run_wrapper import launch_safe
 
 def parser(description):
     cli = argparse.ArgumentParser(description=description)
-    root = Path(__file__).resolve().parents[2]
-    cli.add_argument("--exe", type=Path, default=root / "build/hermes-3")
+    root = Path(__file__).resolve().parents[3]
+    cli.add_argument("--exe", type=Path, default=root / "hermes-3")
     cli.add_argument("--nproc", type=int, default=2)
     cli.add_argument(
         "--output-root",
