@@ -49,7 +49,8 @@ private:
   bool do_phi_extrapolation;
   Field3D wall_potential;  ///< Voltage of the wall. Normalised units.
   BoutReal bohm_smoothing; ///< Width of the smooth Bohm condition as fraction of C_i
-
+  bool
+      skip_one_cell_tubes; ///< Dont use sheath boundaries at a cell with two sheath boundaries
   Field3D hflux_e;         // Electron heat flux through sheath
   Field3DParallel phi;     // Phi at sheath
   Field3DParallel ion_sum; // Sum of ion current at sheath
