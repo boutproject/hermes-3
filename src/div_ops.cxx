@@ -1815,17 +1815,18 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
         int kp = (k + 1) % nz;
         int km = (k - 1 + nz) % nz;
 
-        // 1) Interpolate stream function f onto corners fmp, fpp, fpm
+        // 1) Interpolate stream function f onto corners fmm, fmp, fpm, fpp.
+        //    Each corner is summed starting from the cell above-right of the
+        //    corner so cells sharing a corner get bit-identical values.
 
         BoutReal fmm =
             0.25 * (f(i, j, k) + f(i - 1, j, k) + f(i, j, km) + f(i - 1, j, km));
-        BoutReal fmp = 0.25
-                       * (f(i, j, k) + f(i, j, kp) + f(i - 1, j, k)
-                          + f(i - 1, j, kp)); // 2nd order accurate
-        BoutReal fpp =
-            0.25 * (f(i, j, k) + f(i, j, kp) + f(i + 1, j, k) + f(i + 1, j, kp));
+        BoutReal fmp =
+            0.25 * (f(i, j, kp) + f(i - 1, j, kp) + f(i, j, k) + f(i - 1, j, k));
         BoutReal fpm =
-            0.25 * (f(i, j, k) + f(i + 1, j, k) + f(i, j, km) + f(i + 1, j, km));
+            0.25 * (f(i + 1, j, k) + f(i, j, k) + f(i + 1, j, km) + f(i, j, km));
+        BoutReal fpp =
+            0.25 * (f(i + 1, j, kp) + f(i, j, kp) + f(i + 1, j, k) + f(i, j, k));
 
         // 2) Calculate velocities on cell faces
 
@@ -1837,15 +1838,20 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
         BoutReal vL = 0.5 * (coord->J(i, j, k) + coord->J(i - 1, j, k)) * (fmp - fmm)
                       / coord->dz(i, j, k); // J*df/dz
 
-        // 3) Calculate g on cell faces
+        // 3) Calculate g and effective transport velocity u = v * g on cell faces
 
         BoutReal gU = 0.5 * (g(i, j, kp) + g(i, j, k));
         BoutReal gD = 0.5 * (g(i, j, km) + g(i, j, k));
         BoutReal gR = 0.5 * (g(i + 1, j, k) + g(i, j, k));
         BoutReal gL = 0.5 * (g(i - 1, j, k) + g(i, j, k));
 
+        BoutReal uU = vU * gU;
+        BoutReal uD = vD * gD;
+        BoutReal uR = vR * gR;
+        BoutReal uL = vL * gL;
+
         // 4) Calculate n on the cell faces. The sign of the
-        //    velocity determines which side is used.
+        //    effective velocity u = v * g determines which side is used.
 
         // X direction
         Stencil1D s;
@@ -1863,12 +1869,12 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
 
           if (bndry_flux) {
             BoutReal flux;
-            if (vR > 0.0) {
+            if (uR > 0.0) {
               // Flux to boundary
-              flux = vR * s.R * gR;
+              flux = uR * s.R;
             } else {
               // Flux in from boundary
-              flux = vR * 0.5 * (n(i + 1, j, k) + n(i, j, k)) * gR;
+              flux = uR * 0.5 * (n(i + 1, j, k) + n(i, j, k));
             }
 
             result(i, j, k) += flux / (coord->dx(i, j, k) * coord->J(i, j, k));
@@ -1877,9 +1883,9 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
           }
         } else {
           // Not at a boundary
-          if (vR > 0.0) {
+          if (uR > 0.0) {
             // Flux out into next cell
-            BoutReal flux = vR * s.R * gR;
+            BoutReal flux = uR * s.R;
             result(i, j, k) += flux / (coord->dx(i, j, k) * coord->J(i, j, k));
             result(i + 1, j, k) -=
                 flux / (coord->dx(i + 1, j, k) * coord->J(i + 1, j, k));
@@ -1894,13 +1900,12 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
           if (bndry_flux) {
             BoutReal flux;
 
-            if (vL < 0.0) {
+            if (uL < 0.0) {
               // Flux to boundary
-              flux = vL * s.L * gL;
-
+              flux = uL * s.L;
             } else {
               // Flux in from boundary
-              flux = vL * 0.5 * (n(i - 1, j, k) + n(i, j, k)) * gL;
+              flux = uL * 0.5 * (n(i - 1, j, k) + n(i, j, k));
             }
             result(i, j, k) -= flux / (coord->dx(i, j, k) * coord->J(i, j, k));
             result(i - 1, j, k) +=
@@ -1909,15 +1914,13 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
         } else {
           // Not at a boundary
 
-          if (vL < 0.0) {
-            BoutReal flux = vL * s.L * gL;
+          if (uL < 0.0) {
+            BoutReal flux = uL * s.L;
             result(i, j, k) -= flux / (coord->dx(i, j, k) * coord->J(i, j, k));
             result(i - 1, j, k) +=
                 flux / (coord->dx(i - 1, j, k) * coord->J(i - 1, j, k));
           }
         }
-
-        /// NOTE: Need to communicate fluxes
 
         // Z direction
         s.m = n(i, j, km);
@@ -1927,13 +1930,13 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
 
         MC(s);
 
-        if (vU > 0.0) {
-          BoutReal flux = vU * s.R * gU / (coord->J(i, j, k) * coord->dz(i, j, k));
+        if (uU > 0.0) {
+          BoutReal flux = uU * s.R / (coord->J(i, j, k) * coord->dz(i, j, k));
           result(i, j, k) += flux;
           result(i, j, kp) -= flux;
         }
-        if (vD < 0.0) {
-          BoutReal flux = vD * s.L * gD / (coord->J(i, j, k) * coord->dz(i, j, k));
+        if (uD < 0.0) {
+          BoutReal flux = uD * s.L / (coord->J(i, j, k) * coord->dz(i, j, k));
           result(i, j, k) -= flux;
           result(i, j, km) += flux;
         }
