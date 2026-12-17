@@ -22,6 +22,53 @@ using namespace bout::globals;
 // Reuse the "standard" fixture for FakeMesh
 using BraginskiiCollisionsTest = FakeMeshFixture;
 
+TEST_F(BraginskiiCollisionsTest, ElectronIonLowTemperatureContinuity) {
+  const BoutReal Tnorm = 50.;
+  Options options{{"units",
+                   {{"eV", Tnorm},
+                    {"meters", sqrt(Tnorm)},
+                    {"seconds", 1.0},
+                    {"inv_meters_cubed", 1.0}}}};
+  BraginskiiCollisions component("test", options, nullptr);
+  component.declareAllSpecies(SpeciesInformation({"e"}, {}, {"d+"}, {}));
+
+  for (const BoutReal density : {1e18, 6.688e18, 1e19}) {
+    SCOPED_TRACE(density);
+    const auto collision_rate = [&](BoutReal temperature) {
+      Options state{{"species",
+                     {{"e",
+                       {{"density", density},
+                        {"temperature", temperature / Tnorm},
+                        {"charge", -1},
+                        {"AA", 1. / 1836}}},
+                      {"d+",
+                       {{"density", density},
+                        {"temperature", 8. / Tnorm},
+                        {"charge", 1},
+                        {"AA", 2}}}}}};
+      component.transform(state);
+      return get<Field3D>(state["species"]["e"]["collision_frequencies"]["e_d+_coll"])(
+          mesh->xstart, mesh->ystart, 0);
+    };
+
+    const BoutReal zero = collision_rate(0.);
+    EXPECT_TRUE(std::isfinite(zero));
+    EXPECT_GT(zero, 0.);
+    EXPECT_NEAR(collision_rate(1e-8), zero, 1e-6 * zero);
+
+    // The collision rate must vary smoothly across the old 0.1 eV switch.
+    const BoutReal below = collision_rate(0.1 - 1e-6);
+    const BoutReal at = collision_rate(0.1);
+    const BoutReal above = collision_rate(0.1 + 1e-6);
+    EXPECT_NEAR(below, at, 1e-4 * at);
+    EXPECT_NEAR(above, at, 1e-4 * at);
+    EXPECT_NEAR(below - at, at - above, 1e-6 * at);
+    EXPECT_GT(zero, below);
+    EXPECT_GT(below, at);
+    EXPECT_GT(at, above);
+  }
+}
+
 TEST_F(BraginskiiCollisionsTest, OnlyElectrons) {
   Options options;
 
