@@ -68,19 +68,6 @@ Recycling::Recycling(std::string name, Options& alloptions, Solver*)
     }
   }
 
-  // Fci needs different sheath component
-  if (alloptions.isSection("sheath_boundary_fci")) {
-    has_sheath_boundary_simple = true;
-    if (alloptions["sheath_boundary_fci"]["gamma_i"].isSet()) {
-      gamma_i = alloptions["sheath_boundary_fci"]["gamma_i"];
-    } else {
-      gamma_i = 3.5; // Default value
-    }
-  } else {
-    has_sheath_boundary_simple = false;
-    gamma_i = 0.0;
-  }
-
   for (const auto& species : species_list) {
     std::string from = trim(species, " \t\r()"); // The species name in the list
 
