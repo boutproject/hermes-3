@@ -33,7 +33,7 @@ public:
                                  {"meters", 1.0},
                                  {"seconds", 1.0},
                                  {"inv_meters_cubed", 1e19}}},
-                               {"test+",
+                               {"he+",
                                 {{"type", "evolve_energy"},
                                  {"thermal_conduction", true},
                                  {"diagnose", true}}},
@@ -42,9 +42,9 @@ public:
         state_base(
             {{"fastest_wave", 0.},
              {"species",
-              {{"test+",
+              {{"he+",
                 {{"velocity", 0.}, {"density", 1.}, {"pressure", 1.}, {"AA", 2.}}}}}}) {
-    Options::root()["Ptest+"]["function"] = "1.0";
+    Options::root()["Phe+"]["function"] = "1.0";
     temp1 = linearGradient(1., 0., 0., 1., 1., 0., 0.);
     temp2 = linearGradient(0., 0., 0., 1., 2., 0., 0.);
     temp_perp_variation = linearGradient(0., 1., 2., 0., 0., 0., 0.);
@@ -66,29 +66,35 @@ public:
   }
 
   BraginskiiConduction makeComponent(BoutReal kappa, std::string mode = "braginskii",
+                                     const std::string& species = "he+",
                                      BoutReal kappa_timescale_limit = -1.,
                                      bool timescale_limit_closed_only = true) {
-    Options opts = options.copy();
-    opts["test+"]["kappa_coefficient"] = kappa;
-    opts["test+"]["conduction_collisions_mode"] = std::move(mode);
-    opts["test+"]["kappa_timescale_limit"] = kappa_timescale_limit;
-    opts["test+"]["timescale_limit_closed_only"] = timescale_limit_closed_only;
-    return BraginskiiConduction("test+", opts, nullptr);
+    Options opts;
+    opts["units"] = options["units"].copy();
+    auto& species_options = opts[species];
+    species_options = options["he+"].copy();
+    species_options["kappa_coefficient"] = kappa;
+    species_options["conduction_collisions_mode"] = std::move(mode);
+    species_options["kappa_timescale_limit"] = kappa_timescale_limit;
+    species_options["timescale_limit_closed_only"] = timescale_limit_closed_only;
+    return BraginskiiConduction(species, opts, nullptr);
   }
 
   // Helper to make state for the conduction timescale limiter
   Options makeStateTimescaleLimiter(BoutReal density = 1.) {
-    Options state = state_base.copy();
-    state["species"]["test+"]["charge"] = 1;
-    state["species"]["test+"]["density"].force(density);
-    state["species"]["test+"]["collision_frequencies"]["test+_test+_coll"] = 1.;
-    state["species"]["test+"]["collision_frequency"] = 1.;
-    state["species"]["test+"]["temperature"] = temp1;
+    Options state;
+    state["fastest_wave"] = state_base["fastest_wave"].copy();
+    state["species"]["h+"] = state_base["species"]["he+"].copy();
+    state["species"]["h+"]["charge"] = 1;
+    state["species"]["h+"]["density"].force(density);
+    state["species"]["h+"]["collision_frequencies"]["h+_h+_coll"] = 1.;
+    state["species"]["h+"]["collision_frequency"] = 1.;
+    state["species"]["h+"]["temperature"] = temp1;
     return state;
   }
 
-  Field3D getDeriv(const Options& state) {
-    return state["species"]["test+"]["energy_source"];
+  Field3D getDeriv(const Options& state, const std::string& species = "he+") {
+    return state["species"][species]["energy_source"];
   }
 };
 
@@ -97,18 +103,18 @@ TEST_F(BraginskiiConductionTest, ConductionGradientScaling) {
   Options state0;
   Options state1 = this->state_base.copy();
   Options state2;
-  state1["species"]["test+"]["charge"] = 1;
-  state1["species"]["test+"]["collision_frequencies"]["test+_test+_coll"] = 1.;
-  state1["species"]["test+"]["collision_frequency"] = 1.;
+  state1["species"]["he+"]["charge"] = 1;
+  state1["species"]["he+"]["collision_frequencies"]["he+_he+_coll"] = 1.;
+  state1["species"]["he+"]["collision_frequency"] = 1.;
 
   state0 = state1.copy();
   state2 = state1.copy();
 
-  state0["species"]["test+"]["temperature"] = this->temp_perp_variation;
-  state1["species"]["test+"]["temperature"] = this->temp1;
-  state2["species"]["test+"]["temperature"] = this->temp2;
+  state0["species"]["he+"]["temperature"] = this->temp_perp_variation;
+  state1["species"]["he+"]["temperature"] = this->temp1;
+  state2["species"]["he+"]["temperature"] = this->temp2;
 
-  component.declareAllSpecies({"test+"});
+  component.declareAllSpecies({"he+"});
   component.transform(state0);
   component.transform(state1);
   component.transform(state2);
@@ -128,15 +134,15 @@ TEST_F(BraginskiiConductionTest, ConductionKappaScaling) {
   BraginskiiConduction component1 = this->makeComponent(1.);
   BraginskiiConduction component2 = this->makeComponent(2.);
   Options state1 = this->state_base.copy();
-  state1["species"]["test+"]["charge"] = 1;
-  state1["species"]["test+"]["collision_frequencies"]["test+_test+_coll"] = 1.;
-  state1["species"]["test+"]["collision_frequency"] = 1.;
-  state1["species"]["test+"]["temperature"] = this->temp1;
+  state1["species"]["he+"]["charge"] = 1;
+  state1["species"]["he+"]["collision_frequencies"]["he+_he+_coll"] = 1.;
+  state1["species"]["he+"]["collision_frequency"] = 1.;
+  state1["species"]["he+"]["temperature"] = this->temp1;
   Options state2 = state1.copy();
 
-  component1.declareAllSpecies({"test+"});
+  component1.declareAllSpecies({"he+"});
   component1.transform(state1);
-  component2.declareAllSpecies({"test+"});
+  component2.declareAllSpecies({"he+"});
   component2.transform(state2);
 
   Field3D conduction1 = this->getDeriv(state1);
@@ -153,20 +159,20 @@ TEST_F(BraginskiiConductionTest, ConductionCollisionScaling) {
   Options state0;
   Options state1 = this->state_base.copy();
   Options state2;
-  state1["species"]["test+"]["charge"] = 1;
-  state1["species"]["test+"]["temperature"] = this->temp1;
+  state1["species"]["he+"]["charge"] = 1;
+  state1["species"]["he+"]["temperature"] = this->temp1;
 
   state0 = state1.copy();
   state2 = state1.copy();
 
-  state0["species"]["test+"]["collision_frequencies"]["test+_test+_coll"] = 0.5;
-  state0["species"]["test+"]["collision_frequency"] = 0.5;
-  state1["species"]["test+"]["collision_frequencies"]["test+_test+_coll"] = 1.;
-  state1["species"]["test+"]["collision_frequency"] = 1.;
-  state2["species"]["test+"]["collision_frequencies"]["test+_test+_coll"] = 2.;
-  state2["species"]["test+"]["collision_frequency"] = 2.;
+  state0["species"]["he+"]["collision_frequencies"]["he+_he+_coll"] = 0.5;
+  state0["species"]["he+"]["collision_frequency"] = 0.5;
+  state1["species"]["he+"]["collision_frequencies"]["he+_he+_coll"] = 1.;
+  state1["species"]["he+"]["collision_frequency"] = 1.;
+  state2["species"]["he+"]["collision_frequencies"]["he+_he+_coll"] = 2.;
+  state2["species"]["he+"]["collision_frequency"] = 2.;
 
-  component.declareAllSpecies({"test+"});
+  component.declareAllSpecies({"he+"});
   component.transform(state0);
   component.transform(state1);
   component.transform(state2);
@@ -186,16 +192,16 @@ TEST_F(BraginskiiConductionTest, ConductionCollisionsMode) {
   BraginskiiConduction component_braginskii = this->makeComponent(1., "braginskii");
   BraginskiiConduction component_multispecies = this->makeComponent(1., "multispecies");
   Options state_brag = this->state_base.copy();
-  state_brag["species"]["test+"]["charge"] = 1;
-  state_brag["species"]["test+"]["temperature"] = this->temp1;
-  state_brag["species"]["test+"]["collision_frequencies"]["test+_test+_coll"] = 0.5;
-  state_brag["species"]["test+"]["collision_frequencies"]["test+_e_coll"] = 0.5;
-  state_brag["species"]["test+"]["collision_frequency"] = 1.0;
+  state_brag["species"]["he+"]["charge"] = 1;
+  state_brag["species"]["he+"]["temperature"] = this->temp1;
+  state_brag["species"]["he+"]["collision_frequencies"]["he+_he+_coll"] = 0.5;
+  state_brag["species"]["he+"]["collision_frequencies"]["he+_e_coll"] = 0.5;
+  state_brag["species"]["he+"]["collision_frequency"] = 1.0;
   Options state_multi = state_brag.copy();
 
-  component_braginskii.declareAllSpecies({"test+"});
+  component_braginskii.declareAllSpecies({"he+"});
   component_braginskii.transform(state_brag);
-  component_multispecies.declareAllSpecies({"test+", "e"});
+  component_multispecies.declareAllSpecies({"he+", "e"});
   component_multispecies.transform(state_multi);
 
   Field3D conduction_brag = this->getDeriv(state_brag);
@@ -211,24 +217,25 @@ TEST_F(BraginskiiConductionTest, KappaTimescaleLimitFormula) {
   // The density enters only the limiter, so varying it tests the limiter alone
   for (const auto& [tau_limit, density] :
        std::vector<std::pair<BoutReal, BoutReal>>{{1., 1.}, {2., 1.}, {1., 2.}}) {
-    BraginskiiConduction component = this->makeComponent(1., "braginskii", tau_limit);
+    BraginskiiConduction component =
+        this->makeComponent(1., "braginskii", "h+", tau_limit);
     Options state = this->makeStateTimescaleLimiter(density);
 
-    component.declareAllSpecies({"test+"});
+    component.declareAllSpecies({"h+"});
     component.transform(state);
     Options outputs = this->output_base.copy();
     component.outputVars(outputs);
 
-    ASSERT_TRUE(outputs.isSet("kappa_par_test+_timelim_max"));
-    ASSERT_TRUE(outputs.isSet("kappa_par_test+_unlimited"));
+    ASSERT_TRUE(outputs.isSet("kappa_par_h+_timelim_max"));
+    ASSERT_TRUE(outputs.isSet("kappa_par_h+_unlimited"));
 
     // kappa_par / kappa_par_unlimited = 1 / (1 + kappa_par_unlimited / kappa_par_max)
     //                                 = 1 / (1 + 0.5 / (n / tau_limit))
     //                                 = 1 / (1 + 0.5 * tau_limit / n)
     const BoutReal limit_factor = 1. / (1. + 0.5 * tau_limit / density);
-    Field3D kappa_par_max = outputs["kappa_par_test+_timelim_max"];
-    Field3D kappa_par_unlimited = outputs["kappa_par_test+_unlimited"];
-    Field3D kappa_par = state["species"]["test+"]["kappa_par"];
+    Field3D kappa_par_max = outputs["kappa_par_h+_timelim_max"];
+    Field3D kappa_par_unlimited = outputs["kappa_par_h+_unlimited"];
+    Field3D kappa_par = state["species"]["h+"]["kappa_par"];
     BOUT_FOR_SERIAL(i, kappa_par.getRegion("RGN_NOBNDRY")) {
       // kappa_par_max = n * dl^2 / tau_limit
       //               = n * (dy * sqrt(g_22))^2 / tau_limit
@@ -256,35 +263,36 @@ TEST_F(BraginskiiConductionTest, KappaTimescaleLimitOpenFieldLines) {
   static_cast<FakeMesh*>(mesh)->ix_separatrix = 0; // Open field lines
 
   // No timescale limiter
-  BraginskiiConduction component_off = this->makeComponent(1.);
+  BraginskiiConduction component_off = this->makeComponent(1., "braginskii", "h+");
   // Timescale limiter with tau_limit = 1, on closed field lines only
-  BraginskiiConduction component_limit = this->makeComponent(1., "braginskii", 1.);
+  BraginskiiConduction component_limit = this->makeComponent(1., "braginskii", "h+", 1.);
   // Timescale limiter with tau_limit = 1, on all field lines
-  BraginskiiConduction component_all = this->makeComponent(1., "braginskii", 1., false);
+  BraginskiiConduction component_all =
+      this->makeComponent(1., "braginskii", "h+", 1., false);
 
   Options state_off = this->makeStateTimescaleLimiter();
   Options state_limit = this->makeStateTimescaleLimiter();
   Options state_all = this->makeStateTimescaleLimiter();
 
-  component_off.declareAllSpecies({"test+"});
+  component_off.declareAllSpecies({"h+"});
   component_off.transform(state_off);
-  component_limit.declareAllSpecies({"test+"});
+  component_limit.declareAllSpecies({"h+"});
   component_limit.transform(state_limit);
-  component_all.declareAllSpecies({"test+"});
+  component_all.declareAllSpecies({"h+"});
   component_all.transform(state_all);
   Options outputs = this->output_base.copy();
   component_limit.outputVars(outputs);
   Options outputs_all = this->output_base.copy();
   component_all.outputVars(outputs_all);
 
-  Field3D kappa_par_max = outputs["kappa_par_test+_timelim_max"];
-  Field3D kappa_par_unlimited = outputs["kappa_par_test+_unlimited"];
-  Field3D kappa_par = state_limit["species"]["test+"]["kappa_par"];
-  Field3D conduction_off = this->getDeriv(state_off);
-  Field3D conduction_limit = this->getDeriv(state_limit);
-  Field3D kappa_par_max_all = outputs_all["kappa_par_test+_timelim_max"];
-  Field3D kappa_par_unlimited_all = outputs_all["kappa_par_test+_unlimited"];
-  Field3D kappa_par_all = state_all["species"]["test+"]["kappa_par"];
+  Field3D kappa_par_max = outputs["kappa_par_h+_timelim_max"];
+  Field3D kappa_par_unlimited = outputs["kappa_par_h+_unlimited"];
+  Field3D kappa_par = state_limit["species"]["h+"]["kappa_par"];
+  Field3D conduction_off = this->getDeriv(state_off, "h+");
+  Field3D conduction_limit = this->getDeriv(state_limit, "h+");
+  Field3D kappa_par_max_all = outputs_all["kappa_par_h+_timelim_max"];
+  Field3D kappa_par_unlimited_all = outputs_all["kappa_par_h+_unlimited"];
+  Field3D kappa_par_all = state_all["species"]["h+"]["kappa_par"];
   BOUT_FOR_SERIAL(i, kappa_par.getRegion("RGN_NOBNDRY")) {
     EXPECT_TRUE(std::isnan(kappa_par_max[i]));
     EXPECT_DOUBLE_EQ(kappa_par[i], kappa_par_unlimited[i]);

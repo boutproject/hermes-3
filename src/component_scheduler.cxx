@@ -19,6 +19,7 @@
 #include "../include/component.hxx"
 #include "../include/component_scheduler.hxx"
 #include "../include/permissions.hxx"
+#include "../include/species_parser.hxx"
 
 namespace {
 
@@ -576,7 +577,7 @@ ComponentScheduler::ComponentScheduler(Options& scheduler_options,
       continue;
     }
 
-    if (name_trimmed == "e" or name_trimmed == "ebeam") {
+    if (SpeciesParser::is_electron_name(name_trimmed)) {
       electrons.push_back(name_trimmed);
     }
     // FIXME: Would there be any spcies without AA? Is there any other
