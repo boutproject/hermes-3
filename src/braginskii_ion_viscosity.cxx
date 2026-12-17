@@ -45,6 +45,23 @@ BraginskiiIonViscosity::BraginskiiIonViscosity(const std::string& name,
               readWrite("species:{non_electrons}:energy_source"),
               readWrite("fields:DivJextra"),
           }) {
+
+  for (const auto& kv : alloptions.getChildren()) {
+    auto& options = alloptions[kv.first];
+
+    if (options.isValue() || !options.isSet("type")
+        || (options["type"].as<std::string>().find("evolve_momentum")
+            == std::string::npos)) {
+      continue;
+    }
+
+    const std::string& species_name = kv.first;
+    all_use_log_interpolation[species_name] =
+        options["use_log_interpolation"]
+            .doc("Use interpolation (Fci-only) in log space to preserve positivity?")
+            .withDefault<bool>(false);
+  }
+
   auto& options = alloptions[name];
 
   auto coord = mesh->getCoordinates();
@@ -77,6 +94,10 @@ BraginskiiIonViscosity::BraginskiiIonViscosity(const std::string& name,
                              .doc("Include input for q95 when using bounce frequency "
                                   "modification to viscosity")
                              .withDefault(4.0);
+
+  bndry_viscosity_flux = options["bndry_viscosity_flux"]
+                             .doc("Allow viscosity to act at the sheath??")
+                             .withDefault<bool>(true);
 
   precondition = options["precondition"]
                      .doc("Apply parallel viscosity preconditioner")
@@ -292,8 +313,35 @@ void BraginskiiIonViscosity::transform_impl(GuardedOptions& state) {
       }
 
       eta.applyBoundary("neumann");
-      mesh->communicate(eta);
-      eta.applyParallelBoundary("parallel_neumann_o2");
+      const bool use_log_interpolation = all_use_log_interpolation[species_name];
+      if (mesh->isFci() && use_log_interpolation) {
+
+        // Dont communicate with slices, so not interpolated yet
+        mesh->communicate_no_slices(eta);
+
+        constexpr BoutReal eta_min = 1e-10; // Floored because log(0) is undefined
+        Field3D log_eta = log(softFloor(eta, eta_min));
+
+        log_eta.calcParallelSlices(); // Interpolate log_eta
+
+        log_eta.applyParallelBoundary(
+            "parallel_neumann_o2"); // linear in log = exponential in eta
+
+        eta.splitParallelSlices();
+        eta.yup() = exp(log_eta.yup());
+        eta.ydown() = exp(log_eta.ydown());
+
+      } else {
+        mesh->communicate(eta);
+        eta.applyParallelBoundary("parallel_neumann_o2");
+      }
+
+      // Log interpolation is safe against positivity
+      // Standard interpolation can create negative eta
+      if (mesh->isFci() && !use_log_interpolation) {
+        eta.yup() = floor(eta.yup(), 0.0);
+        eta.ydown() = floor(eta.ydown(), 0.0);
+      }
 
       // This term is the parallel flow part of
       // -(2/3) B^(3/2) Grad_par(Pi_ci / B^(3/2))
@@ -301,7 +349,9 @@ void BraginskiiIonViscosity::transform_impl(GuardedOptions& state) {
       Field3D div_Pi_cipar;
       if (mesh->isFci()) {
         Field3D dummy;
-        div_Pi_cipar = sqrtB * Div_par_K_Grad_par_mod(eta / Bxy, sqrtB * V, dummy, true);
+        div_Pi_cipar =
+            sqrtB
+            * Div_par_K_Grad_par_mod(eta / Bxy, sqrtB * V, dummy, bndry_viscosity_flux);
       } else {
         div_Pi_cipar = sqrtB * FV::Div_par_K_Grad_par(eta / Bxy, sqrtB * V);
       }

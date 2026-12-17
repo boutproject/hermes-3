@@ -467,3 +467,63 @@ layers that can form:
    \Gamma_{nv, i+1/2}^{boundary} = n_{i,R}v_{||i,R}v_{||i+1/2} + a_{max}\left[n_{i,R}v_{||i,R} - n_{i+1/2}v_{||i+1/2}\right]
 
 where :math:`n_{i+1/2} = \frac{1}{2}\left(n_{i} + n_{i+1}\right)`.
+
+Flux Coordinate Independent approach (Fci)
+------------------------------
+
+Interpolation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Interpolation is one of the cornerstones of FCI. Because the grid is not
+field-aligned, parallel derivatives use values interpolated at the points where
+the field lines cross the neighbouring poloidal planes. The interpolation type is
+set in the input file; the commonly used ones are ``hermitespline`` (the default)
+and ``monotonichermitespline``:
+
+.. code-block:: ini
+
+  [mesh:paralleltransform:xzinterpolation]
+  type = hermitespline
+
+Hermite splines interpolate a field between grid points with piecewise cubic
+polynomials that match both the function values and their derivatives at the
+surrounding nodes, so the interpolant and its first derivative are continuous
+across cells.
+
+Like other higher-order interpolations, Hermite splines can undershoot and
+overshoot. ``monotonichermitespline`` limits this by clipping each interpolated
+value to the range of the four grid points of the cell that contains the
+interpolation point, widened by a tolerance
+``rtol * (max - min) + atol``:
+
+.. code-block:: ini
+
+  [mesh:paralleltransform:xzinterpolation]
+  type = monotonichermitespline
+  rtol = 0.1    # default
+  atol = 0.01   # default, absolute, in normalised units
+
+With zero tolerances the interpolated values stay exactly within the range of
+those four points, so no new extrema are created. Hard clipping makes the
+interpolation non-smooth, which can slow down the nonlinear and linear solvers;
+small positive tolerances keep most of the benefit with less impact on
+convergence. Note that ``atol`` is absolute, so its effect depends on the
+magnitude of the field.
+
+Because splines can undershoot, positivity is not guaranteed even when the field
+is positive everywhere. One way to guarantee it is to floor the parallel slices
+after the interpolation.
+
+Because splines can generally under/overshoot, positivity is not automatically guaranteed even when the actual field is positive everywhere. There are a few ways to guarantee positivity. One is to floor the parallel slices after the interpolation. A second option is to use the log-method by setting the ``use_log_interpolation`` option. It is set in the species section
+
+.. code-block:: ini
+
+   [h+]
+   ...
+   ...
+   use_log_interpolation = true
+
+Instead of interpolating the field ``A`` itself, ``use_log_interpolation = true`` first interpolates the logarithm of the field ``log(floor(A, 1e-10))`` (1e-10 preventing an undefined logarithm).
+After that, the parallel slices are set by applying the exponential function. This function is by definition positive. This makes this method not applicable to alternating fields like velocities.
+Besides positivity, this option also changes the discretisation, because the actual interpolated values differ between hermite splines on the normal field and interpolated by using the logarithmic function.
+For expoential profiles such as frequently observed in the SOL, the log-method is more precise. At sharp discontinuities, the log-method is expected to be more susceptible to under/overshoots. It is thus a trade-off between different physics, yet positivity is guaranteed.

@@ -60,6 +60,11 @@ EvolvePressure::EvolvePressure(std::string name, Options& alloptions, Solver* so
                            .doc("Perpendicular diffusion at low pressure")
                            .withDefault<bool>(false);
 
+  use_log_interpolation =
+      options["use_log_interpolation"]
+          .doc("Use interpolation (Fci-only) in log space to preserve positivity?")
+          .withDefault<bool>(false);
+
   damp_p_nt = options["damp_p_nt"]
                   .doc("Damp P - N*T? Active when P < 0 or N < density_floor")
                   .withDefault<bool>(false);
@@ -248,6 +253,22 @@ void EvolvePressure::transform_impl(GuardedOptions& state) {
 
   Field3DParallel Pfloor = floor(P, 0.0);
   T = Pfloor / softFloor(N, density_floor);
+  if (mesh->isFci()) {
+    // Interpolate T itself instead of taking the slices from P/N
+    // Fci is special here. Parallel slices of T are the ratio of slices of P / slices of N
+    // These are to fields that are interpolated. It can swing this similar to
+    // T_max_swing = P_overshoot / N_undershoot
+    // It is probably safer to interpolate T itself, and then calculate the parallel slices
+    // We use the same trick as for conduction and viscosity.
+
+    const BoutReal T_min = 1e-10;
+    Field3D Tc =
+        use_log_interpolation ? log(softFloor(T.asField3D(), T_min)) : T.asField3D();
+    Tc.calcParallelSlices();
+    Tc.applyParallelBoundary("parallel_neumann_o1"); // sheath BCs overwrite this later
+    T.yup() = use_log_interpolation ? exp(Tc.yup()) : softFloor(Tc.yup(), T_min);
+    T.ydown() = use_log_interpolation ? exp(Tc.ydown()) : softFloor(Tc.ydown(), T_min);
+  }
   Pfloor = N * T; // Ensure consistency
 
   set(species["pressure"], Pfloor);
@@ -330,9 +351,9 @@ void EvolvePressure::finally(const Options& state) {
       // Same limiter as Div_par_fvv in evolve_momentum and Div_par_mod in the density
       // equation, so the heating is computed from the fluxes those equations used
       Sp_nvh = (2. / 3) * AA
-               * FV::Div_par_fvv_heating<hermes::Limiter>(
-                   Nlim, V, fastest_wave, flow_ylow_viscous_heating,
-                   fix_momentum_boundary_flux);
+               * FV::Div_par_fvv_heating<hermes::Limiter>(Nlim, V, fastest_wave,
+                                                          flow_ylow_viscous_heating,
+                                                          fix_momentum_boundary_flux);
       flow_ylow_viscous_heating *= AA;
       flow_ylow += flow_ylow_viscous_heating;
       if (numerical_viscous_heating) {

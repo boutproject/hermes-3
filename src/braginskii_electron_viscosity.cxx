@@ -18,6 +18,8 @@
 #include "../include/braginskii_electron_viscosity.hxx"
 #include "../include/component.hxx"
 
+using bout::globals::mesh;
+
 BraginskiiElectronViscosity::BraginskiiElectronViscosity(const std::string& name,
                                                          Options& alloptions, Solver*)
     : NamedComponent(name,
@@ -31,6 +33,16 @@ BraginskiiElectronViscosity::BraginskiiElectronViscosity(const std::string& name
                         .withDefault(-1.0);
 
   diagnose = options["diagnose"].doc("Output diagnostics?").withDefault<bool>(false);
+
+  bndry_viscosity_flux = options["bndry_viscosity_flux"]
+                             .doc("Allow viscosity to act at the sheath??")
+                             .withDefault<bool>(true);
+
+  // Read from the electrons
+  use_log_interpolation =
+      alloptions["e"]["use_log_interpolation"]
+          .doc("Use interpolation (Fci-only) in log space to preserve positivity?")
+          .withDefault<bool>(false);
 
   precondition = options["precondition"]
                      .doc("Apply parallel viscosity preconditioner")
@@ -77,17 +89,41 @@ void BraginskiiElectronViscosity::transform_impl(GuardedOptions& state) {
     eta = eta / (1. + abs(q_cl / q_fl));
   }
 
-  // Fci needs communication for the parallel slices
-  if (P.isFci() || eta_limit_alpha > 0.0) {
-    eta.applyBoundary("neumann");
-    eta.getMesh()->communicate(eta);
+  eta.applyBoundary("neumann");
+  if (mesh->isFci() && use_log_interpolation) {
+
+    // Dont communicate with slices, so not interpolated yet
+    mesh->communicate_no_slices(eta);
+
+    constexpr BoutReal eta_min = 1e-10; // Floored because log(0) is undefined
+    Field3D log_eta = log(softFloor(eta, eta_min));
+
+    log_eta.calcParallelSlices(); // Interpolate log_eta
+
+    log_eta.applyParallelBoundary(
+        "parallel_neumann_o2"); // linear in log = exponential in eta
+
+    eta.splitParallelSlices();
+    eta.yup() = exp(log_eta.yup());
+    eta.ydown() = exp(log_eta.ydown());
+
+  } else if (mesh->isFci() || eta_limit_alpha > 0.0) {
+    mesh->communicate(eta);
     eta.applyParallelBoundary("parallel_neumann_o2");
+  }
+
+  // Log interpolation is safe against positivity
+  // Standard interpolation can create negative eta
+  if (mesh->isFci() && !use_log_interpolation) {
+    eta.yup() = floor(eta.yup(), 0.0);
+    eta.ydown() = floor(eta.ydown(), 0.0);
   }
 
   // Save term for output diagnostic
   if (eta.isFci()) {
     Field3D dummy;
-    viscosity = sqrtB * Div_par_K_Grad_par_mod(eta / Bxy, sqrtB * V, dummy, true);
+    viscosity =
+        sqrtB * Div_par_K_Grad_par_mod(eta / Bxy, sqrtB * V, dummy, bndry_viscosity_flux);
 
   } else {
     viscosity = sqrtB * FV::Div_par_K_Grad_par(eta / Bxy, sqrtB * V);

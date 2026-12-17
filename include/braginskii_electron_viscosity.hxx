@@ -37,12 +37,13 @@ struct BraginskiiElectronViscosity : public NamedComponent<BraginskiiElectronVis
   static constexpr auto type = "braginskii_electron_viscosity";
 
 private:
-  BoutReal eta_limit_alpha; ///< Flux limit coefficient
-  bool diagnose;            ///< Output viscosity diagnostic?
-  Field3D viscosity;        ///< The viscosity momentum source
-
+  BoutReal eta_limit_alpha;        ///< Flux limit coefficient
+  bool diagnose;                   ///< Output viscosity diagnostic?
+  Field3D viscosity;               ///< The viscosity momentum source
+  bool bndry_viscosity_flux;       ///< Allow viscosity to act at the sheath?
   bout::FieldMetricParallel sqrtB; ///< Magnetic field variables
-
+  bool
+      use_log_interpolation; ///< Use interpolation (Fci-only) in log space to preserve positivity?
   bool precondition; ///< Apply viscosity preconditioner
 
   /// Inputs

@@ -66,6 +66,7 @@ private:
   BoutReal density_floor;            ///< Minimum density used in calculating Pi_ciperp
   bool diagnose;                     ///< Output additional diagnostics?
   bool viscous_heating;              ///< Include the heating due to viscosity?
+  bool bndry_viscosity_flux;         ///< Allow viscosity to act at the sheath?
   /// Per-species diagnostics
   struct Diagnostics {
     Field3D Pi_ciperp; ///< Perpendicular part of Pi scalar
@@ -76,7 +77,8 @@ private:
   };
 
   bool precondition; ///< Apply viscosity preconditioner
-
+  std::map<std::string, bool>
+      all_use_log_interpolation; ///< Use interpolation (Fci-only) in log space to preserve positivity?
   bout::FieldMetricParallel Bxy, sqrtB; ///< Magnetic field variables
   Field3D Grad_par_logB;
   /// Store diagnostics for each species
