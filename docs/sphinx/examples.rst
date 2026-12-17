@@ -583,14 +583,12 @@ The equations solved by this example are:
    \begin{aligned}
    \frac{3}{2} \frac{\partial P_e}{\partial t} =& \nabla\cdot\left(\kappa_{e||}\mathbf{b}\mathbf{b}\cdot\nabla T_e\right) + \nabla\cdot\left(n_e\chi\nabla_\perp T_e\right) \\
    \kappa_{e||} =& 3.16 P_e \tau_e / m_e \\
-   \tau_e =& 1 / \left(\nu_{ee} + \nu_{ei}\right) \\
-   \nu_{ee} =& \frac{2 e^4 n_e \ln\Lambda_{ee}}{3\epsilon_0^2 m_e^2 \left(4\pi e T_e / m_e\right)^{3/2}} \\
-   \ln\Lambda_{ee} =& 30.4 - \frac{1}{2}\ln n_e + \frac{5}{4}\ln T_e - \sqrt{10^{-5} + \left(\ln T_e - 2\right)^2 / 16} \\
+   \tau_e =& 1 / \nu_{ei} \\
    \nu_{ei} =& \frac{e^4 n_e \ln\Lambda_{ei}\left(1 + m_e / m_i\right)}{3\epsilon_0^2 m_e^2 \left(2\pi T_e (1/m_e + 1/m_i)\right)^{3/2}} \\
    \ln\Lambda_{ei} =& 31 - \frac{1}{2}\ln n_e + \ln T_e
    \end{aligned}
 
-The calculation of the Coulomb logarithms follows the NRL formulary,
+The calculation of the Coulomb logarithm follows the NRL formulary,
 and the above expression is used for temperatures above 10eV. See the
 `braginskii_collisions` manual section for the expressions used in
 other regimes.
