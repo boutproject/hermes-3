@@ -135,40 +135,9 @@ inline Field3D Div_a_Grad_perp_upwind_flows(const Field2D& a, const Field2D& f,
  * This version includes corrections for non-orthogonal meshes
  * in which the g12 and g13 components can be non-zero
  * i.e. X-Y, X-Z and Y-Z coordinates can all be non-orthogonal.
+ * Set bndry_flux=false to close physical X and Y boundary faces.
  */
 Field3D Div_a_Grad_perp_nonorthog(const Field3D& a, const Field3D& x, Field3D& flux_xlow,
-                                  Field3D& flux_ylow);
-
-namespace FCI {
-
-class dagp_fv {
-public:
-  Field3D operator()(const Field3D& a, const Field3D& f, Field3D& low_xlow,
-                     Field3D& flow_zlow, bool upwinding);
-  Field3D operator()(const Field3D& a, const Field3D& f, bool upwinding);
-  dagp_fv(Mesh& mesh);
-  dagp_fv& operator*=(BoutReal fac) {
-    volume /= fac * fac;
-    return *this;
-  }
-  dagp_fv& operator/=(BoutReal fac) { return operator*=(1 / fac); }
-
-private:
-  template <bool extra, bool upwinding>
-  Field3D operator()(const Field3D& a, const Field3D& f, Field3D* low_xlow,
-                     Field3D* flow_zlow);
-  Field3D fac_XX;
-  Field3D fac_XZ;
-  Field3D fac_ZX;
-  Field3D fac_ZZ;
-  Field3D volume;
-  template <bool upwinding>
-  BoutReal xflux(const Field3D& a, const Field3D& f, const Ind3D& i);
-  template <bool upwinding>
-  BoutReal zflux(const Field3D& a, const Field3D& f, const Ind3D& i);
-};
-
-std::shared_ptr<dagp_fv> getDagp_fv(Mesh* mesh, BoutReal rho_s0);
-} // namespace FCI
+                                  Field3D& flux_ylow, bool bndry_flux = true);
 
 #endif //  DIV_OPS_H
