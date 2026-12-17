@@ -1345,7 +1345,7 @@ Field3D Div_a_Grad_perp_upwind(const Field3D& a, const Field3D& f) {
 // Includes nonorthogonal X-Y and X-Z metric corrections
 //
 Field3D Div_a_Grad_perp_nonorthog(const Field3D& a, const Field3D& f, Field3D& flow_xlow,
-                                  Field3D& flow_ylow) {
+                                  Field3D& flow_ylow, bool bndry_flux) {
   ASSERT2(a.getLocation() == f.getLocation());
 
   Mesh* mesh = a.getMesh();
@@ -1524,6 +1524,9 @@ Field3D Div_a_Grad_perp_nonorthog(const Field3D& a, const Field3D& f, Field3D& f
                 + (Jc(i, j, k) * g12c(i, j, k) + Jup(i, j + 1, k) * g12up(i, j + 1, k))
                       * (dfdx - coef_xy * dfdy));
 
+        if (!bndry_flux && !mesh->periodicY(i) && mesh->lastY(i) && j == mesh->yend) {
+          fout = 0.0;
+        }
         yzresult(i, j, k) = fout / (dyc(i, j, k) * Jc(i, j, k));
 
         // Calculate flux between j and j-1
@@ -1559,6 +1562,9 @@ Field3D Div_a_Grad_perp_nonorthog(const Field3D& a, const Field3D& f, Field3D& f
                    + Jdown(i, j - 1, k) * g12down(i, j - 1, k))
                       * (dfdx - coef_xy * dfdy));
 
+        if (!bndry_flux && !mesh->periodicY(i) && mesh->firstY(i) && j == mesh->ystart) {
+          fout = 0.0;
+        }
         yzresult(i, j, k) -= fout / (dyc(i, j, k) * Jc(i, j, k));
 
         // Flow will be positive in the positive coordinate direction
@@ -1647,6 +1653,11 @@ Field3D Div_a_Grad_perp_nonorthog(const Field3D& a, const Field3D& f, Field3D& f
   // Flux in X
 
   for (int i = mesh->xstart - 1; i <= mesh->xend; i++) {
+    if (!bndry_flux && !mesh->periodicX
+        && ((i == mesh->xstart - 1 && mesh->firstX())
+            || (i == mesh->xend && mesh->lastX()))) {
+      continue;
+    }
     for (int j = mesh->ystart; j <= mesh->yend; j++) {
       for (int k = 0; k < mesh->LocalNz; k++) {
         // Calculate flux from i to i+1
@@ -1930,17 +1941,18 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
         int kp = (k + 1) % nz;
         int km = (k - 1 + nz) % nz;
 
-        // 1) Interpolate stream function f onto corners fmp, fpp, fpm
+        // 1) Interpolate stream function f onto corners fmm, fmp, fpm, fpp.
+        //    Each corner is summed starting from the cell above-right of the
+        //    corner so cells sharing a corner get bit-identical values.
 
         BoutReal fmm =
             0.25 * (f(i, j, k) + f(i - 1, j, k) + f(i, j, km) + f(i - 1, j, km));
-        BoutReal fmp = 0.25
-                       * (f(i, j, k) + f(i, j, kp) + f(i - 1, j, k)
-                          + f(i - 1, j, kp)); // 2nd order accurate
-        BoutReal fpp =
-            0.25 * (f(i, j, k) + f(i, j, kp) + f(i + 1, j, k) + f(i + 1, j, kp));
+        BoutReal fmp =
+            0.25 * (f(i, j, kp) + f(i - 1, j, kp) + f(i, j, k) + f(i - 1, j, k));
         BoutReal fpm =
-            0.25 * (f(i, j, k) + f(i + 1, j, k) + f(i, j, km) + f(i + 1, j, km));
+            0.25 * (f(i + 1, j, k) + f(i, j, k) + f(i + 1, j, km) + f(i, j, km));
+        BoutReal fpp =
+            0.25 * (f(i + 1, j, kp) + f(i, j, kp) + f(i + 1, j, k) + f(i, j, k));
 
         // 2) Calculate velocities on cell faces
 
@@ -1952,15 +1964,20 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
         BoutReal vL = 0.5 * (coord->J(i, j, k) + coord->J(i - 1, j, k)) * (fmp - fmm)
                       / coord->dz(i, j, k); // J*df/dz
 
-        // 3) Calculate g on cell faces
+        // 3) Calculate g and effective transport velocity u = v * g on cell faces
 
         BoutReal gU = 0.5 * (g(i, j, kp) + g(i, j, k));
         BoutReal gD = 0.5 * (g(i, j, km) + g(i, j, k));
         BoutReal gR = 0.5 * (g(i + 1, j, k) + g(i, j, k));
         BoutReal gL = 0.5 * (g(i - 1, j, k) + g(i, j, k));
 
+        BoutReal uU = vU * gU;
+        BoutReal uD = vD * gD;
+        BoutReal uR = vR * gR;
+        BoutReal uL = vL * gL;
+
         // 4) Calculate n on the cell faces. The sign of the
-        //    velocity determines which side is used.
+        //    effective velocity u = v * g determines which side is used.
 
         // X direction
         Stencil1D s;
@@ -1978,12 +1995,12 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
 
           if (bndry_flux) {
             BoutReal flux;
-            if (vR > 0.0) {
+            if (uR > 0.0) {
               // Flux to boundary
-              flux = vR * s.R * gR;
+              flux = uR * s.R;
             } else {
               // Flux in from boundary
-              flux = vR * 0.5 * (n(i + 1, j, k) + n(i, j, k)) * gR;
+              flux = uR * 0.5 * (n(i + 1, j, k) + n(i, j, k));
             }
 
             result(i, j, k) += flux / (coord->dx(i, j, k) * coord->J(i, j, k));
@@ -1992,9 +2009,9 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
           }
         } else {
           // Not at a boundary
-          if (vR > 0.0) {
+          if (uR > 0.0) {
             // Flux out into next cell
-            BoutReal flux = vR * s.R * gR;
+            BoutReal flux = uR * s.R;
             result(i, j, k) += flux / (coord->dx(i, j, k) * coord->J(i, j, k));
             result(i + 1, j, k) -=
                 flux / (coord->dx(i + 1, j, k) * coord->J(i + 1, j, k));
@@ -2009,13 +2026,12 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
           if (bndry_flux) {
             BoutReal flux;
 
-            if (vL < 0.0) {
+            if (uL < 0.0) {
               // Flux to boundary
-              flux = vL * s.L * gL;
-
+              flux = uL * s.L;
             } else {
               // Flux in from boundary
-              flux = vL * 0.5 * (n(i - 1, j, k) + n(i, j, k)) * gL;
+              flux = uL * 0.5 * (n(i - 1, j, k) + n(i, j, k));
             }
             result(i, j, k) -= flux / (coord->dx(i, j, k) * coord->J(i, j, k));
             result(i - 1, j, k) +=
@@ -2024,15 +2040,13 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
         } else {
           // Not at a boundary
 
-          if (vL < 0.0) {
-            BoutReal flux = vL * s.L * gL;
+          if (uL < 0.0) {
+            BoutReal flux = uL * s.L;
             result(i, j, k) -= flux / (coord->dx(i, j, k) * coord->J(i, j, k));
             result(i - 1, j, k) +=
                 flux / (coord->dx(i - 1, j, k) * coord->J(i - 1, j, k));
           }
         }
-
-        /// NOTE: Need to communicate fluxes
 
         // Z direction
         s.m = n(i, j, km);
@@ -2042,13 +2056,13 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
 
         MC(s);
 
-        if (vU > 0.0) {
-          BoutReal flux = vU * s.R * gU / (coord->J(i, j, k) * coord->dz(i, j, k));
+        if (uU > 0.0) {
+          BoutReal flux = uU * s.R / (coord->J(i, j, k) * coord->dz(i, j, k));
           result(i, j, k) += flux;
           result(i, j, kp) -= flux;
         }
-        if (vD < 0.0) {
-          BoutReal flux = vD * s.L * gD / (coord->J(i, j, k) * coord->dz(i, j, k));
+        if (uD < 0.0) {
+          BoutReal flux = uD * s.L / (coord->J(i, j, k) * coord->dz(i, j, k));
           result(i, j, k) -= flux;
           result(i, j, km) += flux;
         }
@@ -2058,125 +2072,3 @@ Field3D Div_n_g_bxGrad_f_B_XZ(const Field3D& n, const Field3D& g, const Field3D&
   FV::communicateFluxes(result);
   return result;
 }
-
-namespace FCI {
-
-std::map<Mesh*, std::weak_ptr<dagp_fv>> dagp_fv_cache;
-
-std::shared_ptr<dagp_fv> getDagp_fv(Mesh* mesh, BoutReal rho_s0) {
-  if (auto search = dagp_fv_cache.find(mesh); search != dagp_fv_cache.end()) {
-    if (std::shared_ptr<dagp_fv> spt = search->second.lock()) {
-      return spt;
-    } else {
-      output_warn.write("\tPreformance Warning: DAGP_FV needs to be re-created!\n");
-    }
-  }
-  auto dagp = std::make_shared<dagp_fv>(*mesh);
-  *dagp *= rho_s0;
-  dagp_fv_cache[mesh] = dagp;
-  return dagp;
-}
-
-dagp_fv::dagp_fv(Mesh& mesh)
-    : fac_XX(&mesh), fac_XZ(&mesh), fac_ZX(&mesh), fac_ZZ(&mesh), volume(&mesh) {
-  ASSERT0(mesh.get(fac_XX, "dagp_fv_XX", 0.0, false) == 0);
-  ASSERT0(mesh.get(fac_XZ, "dagp_fv_XZ", 0.0, false) == 0);
-  ASSERT0(mesh.get(fac_ZX, "dagp_fv_ZX", 0.0, false) == 0);
-  ASSERT0(mesh.get(fac_ZZ, "dagp_fv_ZZ", 0.0, false) == 0);
-  ASSERT0(volume.hasParallelSlices() == false);
-  ASSERT0(mesh.get(volume, "dagp_fv_volume", 0.0, false) == 0);
-  ASSERT0(volume.hasParallelSlices() == false);
-  volume.setRegion("RGN_NOBNDRY");
-  if (!mesh.hasRegion3D("RGN_dapg_fv_xbndry")) {
-    mesh.addRegion("RGN_dapg_fv_xbndry",
-                   Region<>(mesh.xstart - 1, mesh.xstart - 1, mesh.ystart, mesh.yend,
-                            mesh.zstart, mesh.zend, mesh.LocalNy, mesh.LocalNz));
-  }
-}
-
-Field3D dagp_fv::operator()(const Field3D& a, const Field3D& f, Field3D& flow_xlow,
-                            Field3D& flow_zlow, bool upwinding) {
-  if (upwinding) {
-    return operator()<true, true>(a, f, &flow_xlow, &flow_zlow);
-  } else {
-    return operator()<true, false>(a, f, &flow_xlow, &flow_zlow);
-  }
-}
-
-Field3D dagp_fv::operator()(const Field3D& a, const Field3D& f, bool upwinding) {
-  if (upwinding) {
-    return operator()<false, true>(a, f, nullptr, nullptr);
-  } else {
-    return operator()<false, false>(a, f, nullptr, nullptr);
-  }
-}
-
-template <bool extra, bool upwinding>
-Field3D dagp_fv::operator()(const Field3D& a, const Field3D& f, Field3D* flow_xlow,
-                            Field3D* flow_zlow) {
-  auto result{zeroFrom(f)};
-  ASSERT1_FIELDS_COMPATIBLE(a, f);
-  if constexpr (extra) {
-    flow_xlow->allocate();
-    flow_zlow->allocate();
-  }
-  BOUT_FOR(i, f.getRegion("RGN_dapg_fv_xbndry")) {
-    const auto xf = xflux<upwinding>(a, f, i);
-    result[i.xp()] = xf;
-    if constexpr (extra) {
-      (*flow_xlow)[i.xp()] = xf;
-    }
-  }
-  BOUT_FOR(i, f.getRegion("RGN_NOBNDRY")) {
-    const auto xf = xflux<upwinding>(a, f, i);
-    result[i.xp()] = xf;
-    result[i] -= xf;
-    if constexpr (extra) {
-      (*flow_xlow)[i.xp()] = xf;
-    }
-    const auto zf = zflux<upwinding>(a, f, i);
-    result[i.zp()] += zf;
-    result[i] -= zf;
-    if constexpr (extra) {
-      (*flow_zlow)[i.zp()] = zf;
-    }
-  }
-  result.setRegion("RGN_NOBNDRY");
-  if constexpr (extra) {
-    flow_xlow->setRegion("RGN_NOBNDRY");
-    flow_zlow->setRegion("RGN_NOBNDRY");
-    *flow_xlow /= volume;
-    *flow_zlow /= volume;
-  }
-  result /= volume;
-  return result;
-}
-
-template <bool upwinding>
-inline BoutReal dagp_fv::xflux(const Field3D& a, const Field3D& f, const Ind3D& i) {
-  const auto ixp = i.xp();
-  const auto dx = f[ixp] - f[i];
-  BoutReal av;
-  if constexpr (upwinding) {
-    av = dx > 0 ? a[ixp] : a[i];
-  } else {
-    av = 0.5 * (a[i] + a[ixp]);
-  };
-  const auto dz = 0.5 * (f[i.zp()] - f[i.zm()] + f[i.zp().xp()] - f[i.zm().xp()]);
-  return -(fac_XX[i] * dx + fac_XZ[i] * dz) * av;
-}
-
-template <bool upwinding>
-inline BoutReal dagp_fv::zflux(const Field3D& a, const Field3D& f, const Ind3D& i) {
-  const auto izp = i.zp();
-  const auto dz = f[izp] - f[i];
-  BoutReal av;
-  if constexpr (upwinding) {
-    av = dz > 0 ? a[izp] : a[i];
-  } else {
-    av = 0.5 * (a[i] + a[izp]);
-  }
-  const auto dx = 0.5 * (f[i.xp()] - f[i.xm()] + f[izp.xp()] - f[izp.xm()]);
-  return -(fac_ZX[i] * dx + fac_ZZ[i] * dz) * av;
-}
-} // namespace FCI

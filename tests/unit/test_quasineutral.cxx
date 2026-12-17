@@ -80,3 +80,30 @@ TEST_F(QuasineutralTest, TransformTwoSpecies) {
   ASSERT_TRUE(state["species"]["test"].isSet("AA"));
   EXPECT_DOUBLE_EQ(get<BoutReal>(state["species"]["test"]["AA"]), 2.0);
 }
+
+using QuasineutralTestFCI = FakeMeshFixtureFCI;
+
+TEST_F(QuasineutralTestFCI, TransformOneSpeciesFCI) {
+  Options options = {{"test", {{"charge", -1.0}, {"AA", 2.0}}}};
+
+  Quasineutral component("test", options, nullptr);
+  component.declareAllSpecies({{"i"}, {}});
+  Field3DParallel densityfield{1.0};
+  densityfield.yup() = 2.0;
+  densityfield.ydown() = 3.0;
+
+  Options state{{"species", {{"i", {{"charge", 1.5}, {"density", densityfield}}}}}};
+  component.transform(state);
+  ASSERT_TRUE(state["species"]["test"].isSet("density"));
+
+  Field3D densityset = get<Field3D>(state["species"]["test"]["density"]);
+  ASSERT_TRUE(IsFieldEqual(densityset, 1.5 * 1.0));
+  ASSERT_TRUE(IsFieldEqual(densityset.yup(), 1.5 * 2.0));
+  ASSERT_TRUE(IsFieldEqual(densityset.ydown(), 1.5 * 3.0));
+
+  ASSERT_TRUE(state["species"]["test"].isSet("charge"));
+  EXPECT_DOUBLE_EQ(get<BoutReal>(state["species"]["test"]["charge"]), -1.0);
+
+  ASSERT_TRUE(state["species"]["test"].isSet("AA"));
+  EXPECT_DOUBLE_EQ(get<BoutReal>(state["species"]["test"]["AA"]), 2.0);
+}
