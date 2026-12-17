@@ -1420,6 +1420,87 @@ handle both field-aligned and Fci boundaries.
 Operators
 ~~~~~~~~~~~~~~
 
+.. _subsubsec-fci-exb:
+
+E x B advection
+```````````````
+
+All components advect with the E x B drift through one function,
+``Div_n_bxGrad_f_B_XPPM(n, phi)``, which on FCI meshes computes
+:math:`\nabla\cdot\left(n\,\mathbf{b}\times\nabla\phi/B\right)` in each X-Z
+plane. The option ``hermes:fci_exb_scheme`` sets the scheme for all
+components:
+
+``upwind`` (default)
+   Finite volume: :math:`\phi` on the cell corners gives the velocities on
+   the faces, and the face values of :math:`n` come from an upwind
+   reconstruction with the MC slope limiter. Second order where the fields are
+   smooth. It conserves particles; the limiter dissipates E x B energy at the
+   grid scale.
+
+``arakawa``
+   Flux form
+
+   .. math::
+
+      \nabla\cdot\left(n\frac{\mathbf{b}\times\nabla\phi}{B}\right) =
+      -\frac{1}{J}\left[K n, \phi\right], \qquad K = \frac{\sqrt{g_{22}}}{B}
+
+   where :math:`[a, b]` is the Arakawa bracket in index space (x, z). The
+   flux through a cell face is :math:`n\sqrt{g_{22}}\,dy\,\Delta\phi/B`, with
+   :math:`\Delta\phi` the difference of :math:`\phi` along the face, so the
+   form holds on non-orthogonal cells. Second order. It conserves particles
+   and the E x B energy: :math:`\sum J\,dx\,dz\,\phi\,\nabla\cdot(n\mathbf{v}_E)`
+   vanishes to round-off when :math:`\phi` does not vary along the radial
+   boundaries (on the cells next to them). The scheme adds no numerical dissipation, so a turbulence
+   simulation needs explicit dissipation at the grid scale (for example
+   ``hyper_z`` in the vorticity component).
+
+``centred``
+   The finite volume fluxes of ``upwind``, with the face value of :math:`n` the mean of
+   the two cells sharing the face. Second order. It conserves particles, and the
+   E x B energy only to the truncation error. Like ``arakawa`` it adds no
+   numerical dissipation.
+
+With ``bndry_flux = false`` no flux crosses the radial boundaries in any
+scheme. The unit tests ``DivOpsFCITest`` check the conservation of particles
+of all three schemes, and of energy of the ``arakawa`` scheme, on a metric that
+varies in all three directions; the integrated test ``2D-density-ExB-fci``
+checks the order of convergence of all three.
+
+.. _subsubsec-fci-magnetic-drift:
+
+Magnetic drift
+``````````````
+
+On FCI meshes ``diamagnetic_drift`` does not use ``bxcv``. With the low-beta
+curvature :math:`\nabla\times(\mathbf{b}/B) \simeq 2\,\mathbf{b}\times\nabla B/B^2`,
+the drift of a species with temperature :math:`T` and charge :math:`q` is
+
+.. math::
+
+   \mathbf{v}_d = \frac{2T}{q}\frac{\mathbf{b}\times\nabla\ln B}{B}
+
+so the divergence of the flux of :math:`f` (density, pressure or parallel
+momentum) is the E x B operator with :math:`2Tf/q` in place of :math:`n` and
+:math:`\ln B` in place of :math:`\phi`:
+``Div_n_bxGrad_f_B_XPPM(2 T f / q, log(B))``. It uses the scheme set by
+``hermes:fci_exb_scheme``. With ``arakawa`` this is
+
+.. math::
+
+   \nabla\cdot\left(f\mathbf{v}_d\right) =
+   \frac{2}{J}\left[\ln B, \frac{K T f}{q}\right]
+
+which conserves :math:`f`, as does ``centred``. With ``upwind``, the default,
+the previous form :math:`(2K/J)\left[\ln B, Tf/q\right]` is kept, with :math:`K` outside
+the bracket. That advective form does not conserve :math:`f` where :math:`K`
+varies in the X-Z plane; the two forms are the same when :math:`K` is constant.
+The unit tests ``DiamagneticDriftFCITest`` check that the volume integrals of
+the density, energy and momentum sources vanish with ``arakawa`` and
+``centred``, that ``upwind`` gives the previous form, and that the forms agree
+when :math:`g_{22} = B^2`.
+
 .. _sec-tests:
 
 Tests

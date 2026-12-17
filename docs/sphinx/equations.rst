@@ -1285,7 +1285,9 @@ Drifts and transport
 --------------------
 
 The ExB drift is included in the density, momentum and pressure evolution equations if
-potential is calculated. Other drifts can be added with the following components.
+potential is calculated. On FCI meshes the option ``hermes:fci_exb_scheme`` chooses
+its numerical scheme (see :ref:`subsubsec-fci-exb`). Other drifts can be added with
+the following components.
 
 diamagnetic_drift
 ~~~~~~~~~~~~~~~~~
@@ -1299,6 +1301,9 @@ equations. Calculates the diamagnetic drift velocity as
 
 where the curvature vector :math:`\nabla\times\left(\frac{\mathbf{b}}{B}\right)`
 is read from the `bxcv` mesh input variable.
+On FCI meshes `bxcv` and ``diamag_form`` are not used: the drift is computed from
+:math:`\ln B` with the E x B operator and its scheme (see
+:ref:`subsubsec-fci-magnetic-drift`).
 
 Two forms are available, which are implemented differently for density, momentum, and pressure equations. In the density equation, form 0 uses the diamagnetic velocity perpendicular to b and the gradient of P;
 at the boundaries this velocity is perpendicular to the boundary. Form 1 uses the magnetic gyro-center drifts, which are mostly vertical;
