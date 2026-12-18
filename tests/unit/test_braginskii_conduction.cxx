@@ -1,9 +1,12 @@
 #include <cmath>
+#include <cstddef>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <bout/bout_types.hxx>
+#include <bout/constants.hxx>
+#include <bout/deriv_store.hxx>
 #include <bout/region.hxx>
 #include <bout/solver.hxx>
 #include <bout/utils.hxx>
@@ -300,3 +303,298 @@ TEST_F(BraginskiiConductionTest, KappaTimescaleLimitOpenFieldLines) {
 
 // TODO: Add tests for more types of collisions (e.g., electron-ion, charge-exchante, ion
 // neutral...)
+
+// Fixture with MXG = 2 and MYG = 2 for magnetic-flutter conduction tests
+class BraginskiiFlutterTest : public ::testing::Test {
+public:
+  static constexpr int nx = 9;
+  static constexpr int ny = 8;
+  static constexpr int nz = 8;
+  static constexpr int mxg = 2;
+
+  BraginskiiFlutterTest()
+      : mesh_m(nx, ny, nz, mpi, mxg),
+        options({
+            {"units",
+             {{"eV", 1.0},
+              {"meters", 1.0},
+              {"seconds", 1.0},
+              {"inv_meters_cubed", 1e19}}},
+            {"test+",
+             {{"type", "evolve_energy"},
+              {"thermal_conduction", true},
+              {"kappa_coefficient", 1.0},
+              {"conduction_collisions_mode", "braginskii"}}},
+        }) {
+    bout::globals::mpi = &mpi;
+    bout::globals::mesh = &mesh_m;
+    mesh_m.ystart = 2;
+    mesh_m.yend = ny - 3;
+    mesh_m.ix_separatrix = 0; // Open target-bounded field lines by default
+    mesh_m.createDefaultRegions();
+    setUniformCoordinates();
+    mesh_m.setGridDataSource(new FakeGridDataSource());
+    mesh_m.createBoundaries();
+    mesh_m.createBoundaryRegions();
+    resetDefaultDerivs();
+  }
+
+  ~BraginskiiFlutterTest() override {
+    resetDefaultDerivs();
+    bout::globals::mesh = nullptr;
+    bout::globals::mpi = nullptr;
+    Options::cleanup();
+  }
+
+  void setUniformCoordinates() {
+    using FieldMetric = Coordinates::FieldMetric;
+    mesh_m.setCoordinates(nullptr);
+    coords = std::make_shared<Coordinates>(
+        &mesh_m, FieldMetric{1.0}, FieldMetric{1.0}, FieldMetric{1.0}, FieldMetric{1.0},
+        FieldMetric{1.0}, FieldMetric{1.0}, FieldMetric{1.0}, FieldMetric{1.0},
+        FieldMetric{0.0}, FieldMetric{0.0}, FieldMetric{0.0}, FieldMetric{1.0},
+        FieldMetric{1.0}, FieldMetric{1.0}, FieldMetric{0.0}, FieldMetric{0.0},
+        FieldMetric{0.0}, FieldMetric{0.0}, FieldMetric{0.0});
+    coords->setNon_uniform(false);
+    coords->setD1_dx(0.0);
+    coords->setD1_dy(0.0);
+    coords->setD1_dz(0.0);
+    coords->setParallelTransform(
+        bout::utils::make_unique<ParallelTransformIdentity>(mesh_m));
+    mesh_m.setCoordinates(coords);
+  }
+
+  static void resetDefaultDerivs() {
+    // DerivativeStore::initialise() seeds from the current map, so an empty
+    // Options would leave ddy:first on C4 after the C4 conservation test below.
+    Options default_opts;
+    default_opts["ddy"]["first"] = "C2";
+    DerivativeStore<Field3D>::getInstance().initialise(&default_opts);
+    DerivativeStore<Field2D>::getInstance().initialise(&default_opts);
+  }
+
+  Options makeBaseState(const Field3D& P, const Field3D& T, const Field3D& nu) const {
+    Options state;
+    state["fastest_wave"] = 0.0;
+    auto& sp = state["species"]["test+"];
+    sp["AA"] = 2.0;
+    sp["charge"] = 1.0;
+    sp["velocity"] = 0.0;
+    sp["density"] = 1.0;
+    sp["pressure"] = P;
+    sp["temperature"] = T;
+    sp["collision_frequencies"]["test+_test+_coll"] = nu;
+    sp["collision_frequency"] = nu;
+    return state;
+  }
+
+  MpiWrapper mpi;
+  FakeMesh mesh_m;
+  std::shared_ptr<Coordinates> coords{nullptr};
+  Options options;
+  WithQuietOutput quiet_info{output_info};
+  WithQuietOutput quiet_warn{output_warn};
+};
+
+TEST_F(BraginskiiFlutterTest, ConductionMagneticFlutterOptionDisablesFlutterTerms) {
+  Field3D P{1.0};
+  Field3D nu{1.0};
+  Field3D T{0.0};
+  Field3D apar{0.0};
+  BOUT_FOR_SERIAL(i, T.getRegion("RGN_ALL")) {
+    T[i] = 2.0 + 0.4 * i.x() + 0.2 * i.y() + 0.1 * SQ(i.y())
+           + 0.3 * std::sin(TWOPI * i.z() / nz);
+    if (i.x() >= mesh_m.xstart + 1 && i.x() <= mesh_m.xend - 1) {
+      apar[i] = 1.0 * std::cos(TWOPI * i.z() / nz);
+    }
+  }
+
+  Options state_no_apar = makeBaseState(P, T, nu);
+  Options state_on = makeBaseState(P, T, nu);
+  state_on["fields"]["Apar_flutter"] = apar;
+  Options state_off = state_on.copy();
+
+  BraginskiiConduction comp_on("test+", options, nullptr);
+  comp_on.declareAllSpecies({"test+"});
+  comp_on.transform(state_no_apar);
+  comp_on.transform(state_on);
+
+  Options opts_off = options.copy();
+  opts_off["test+"]["conduction_magnetic_flutter"] = false;
+  BraginskiiConduction comp_off("test+", opts_off, nullptr);
+  comp_off.declareAllSpecies({"test+"});
+  comp_off.transform(state_off);
+
+  const Field3D src_no_apar = state_no_apar["species"]["test+"]["energy_source"];
+  const Field3D src_on = state_on["species"]["test+"]["energy_source"];
+  const Field3D src_off = state_off["species"]["test+"]["energy_source"];
+
+  BoutReal max_flutter_diff = 0.0;
+  BoutReal max_off_diff = 0.0;
+  BOUT_FOR_SERIAL(i, src_on.getRegion("RGN_NOBNDRY")) {
+    max_flutter_diff = std::max(max_flutter_diff, std::abs(src_on[i] - src_no_apar[i]));
+    max_off_diff = std::max(max_off_diff, std::abs(src_off[i] - src_no_apar[i]));
+  }
+  EXPECT_GT(max_flutter_diff, 1e-2);
+  EXPECT_DOUBLE_EQ(max_off_diff, 0.0);
+}
+
+TEST_F(BraginskiiFlutterTest, OpenFieldLineTargetRowFlutterHasZeroTargetFaceLoss) {
+  // Purely radial T(x) makes equilibrium parallel conduction identically zero.
+  // Localising Apar_flutter to the upper target row (y == yend) and interior X cells
+  // isolates the parallel face exchange between yend - 1 and yend: with zero target-face
+  // flux, row yend and row yend - 1 must exchange equal and opposite power.
+  Field3D P{0.0};
+  Field3D nu{1.0};
+  Field3D T{0.0};
+  Field3D apar{0.0};
+  BOUT_FOR_SERIAL(i, T.getRegion("RGN_ALL")) {
+    T[i] = 2.0 + 0.5 * i.x();
+    P[i] = 2.0 + 1.2 * std::sin(TWOPI * i.z() / nz);
+    if (i.y() == mesh_m.yend && i.x() >= mesh_m.xstart + 1 && i.x() <= mesh_m.xend - 1) {
+      apar[i] = 0.4 * std::cos(TWOPI * i.z() / nz);
+    }
+  }
+
+  Options state = makeBaseState(P, T, nu);
+  state["fields"]["Apar_flutter"] = apar;
+
+  BraginskiiConduction comp("test+", options, nullptr);
+  comp.declareAllSpecies({"test+"});
+  comp.transform(state);
+
+  const Field3D src = state["species"]["test+"]["energy_source"];
+  const auto& vol = coords->cell_volume();
+
+  std::vector<BoutReal> row_power(static_cast<std::size_t>(ny), 0.0);
+  BOUT_FOR_SERIAL(i, src.getRegion("RGN_NOBNDRY")) {
+    row_power[static_cast<std::size_t>(i.y())] += vol[i] * src[i];
+  }
+
+  // bracket(T, Apar) = -dT/dx * dApar/dz > 0 where sin(2*pi*z/nz) > 0, giving
+  // row_power[yend - 1] = +0.24 * sqrt(2) and row_power[yend] = -0.24 * sqrt(2)
+  // (whereas unpatched Div_par leaks +0.48 * sqrt(2) through the target face and gives
+  // row_power[yend] = +0.24 * sqrt(2)).
+  const BoutReal p_ystart = row_power[static_cast<std::size_t>(mesh_m.ystart)];
+  const BoutReal p_ystart_p1 = row_power[static_cast<std::size_t>(mesh_m.ystart + 1)];
+  const BoutReal p_yend_m1 = row_power[static_cast<std::size_t>(mesh_m.yend - 1)];
+  const BoutReal p_yend = row_power[static_cast<std::size_t>(mesh_m.yend)];
+  EXPECT_NEAR(p_ystart, 0.0, 1e-13);
+  EXPECT_NEAR(p_ystart_p1, 0.0, 1e-13);
+  EXPECT_GT(p_yend_m1, 0.3);
+  EXPECT_NEAR(p_yend, -p_yend_m1, 1e-13);
+}
+
+TEST_F(BraginskiiFlutterTest,
+       OpenFieldLineConservesVolumeIntegralOnNonUniformMetricAndC4) {
+  using FieldMetric = Coordinates::FieldMetric;
+  FieldMetric dy_var{1.0};
+  FieldMetric J_var{1.0};
+  FieldMetric B_var{1.0};
+  FieldMetric g_22_var{1.0};
+  BOUT_FOR_SERIAL(i, dy_var.getRegion("RGN_ALL")) {
+    dy_var[i] = 0.8 + 0.1 * i.y();
+    J_var[i] = 1.0 + 0.15 * i.x() + 0.25 * i.y();
+    B_var[i] = 1.0 + 0.1 * i.x() - 0.08 * i.y();
+    g_22_var[i] = 1.0 + 0.2 * i.y();
+  }
+  FieldMetric g22_var{FieldMetric{1.0} / g_22_var};
+
+  mesh_m.setCoordinates(nullptr);
+  coords = std::make_shared<Coordinates>(
+      &mesh_m, FieldMetric{1.0}, dy_var, FieldMetric{1.0}, J_var, B_var, FieldMetric{1.0},
+      g22_var, FieldMetric{1.0}, FieldMetric{0.0}, FieldMetric{0.0}, FieldMetric{0.0},
+      FieldMetric{1.0}, g_22_var, FieldMetric{1.0}, FieldMetric{0.0}, FieldMetric{0.0},
+      FieldMetric{0.0}, FieldMetric{0.0}, FieldMetric{0.0});
+  coords->setNon_uniform(true);
+  coords->setD1_dx(0.15);
+  coords->setD1_dy(0.2);
+  coords->setD1_dz(0.0);
+  coords->setParallelTransform(
+      bout::utils::make_unique<ParallelTransformIdentity>(mesh_m));
+  mesh_m.setCoordinates(coords);
+
+  Field3D P{0.0};
+  Field3D nu{1.0};
+  Field3D T_3d{0.0};
+  Field3D T_radial{0.0};
+  Field3D apar{0.0};
+  BOUT_FOR_SERIAL(i, P.getRegion("RGN_ALL")) {
+    P[i] = (1.5 + 0.5 * i.y()) * (1.0 + 0.35 * std::sin(TWOPI * i.z() / nz));
+    T_3d[i] = 3.0 + 0.4 * i.x() + 0.25 * i.y() + 0.3 * std::sin(TWOPI * i.z() / nz);
+    T_radial[i] = 3.0 + 0.4 * i.x();
+    if (i.x() >= mesh_m.xstart + 1 && i.x() <= mesh_m.xend - 1) {
+      apar[i] = (0.3 + 0.05 * i.y()) * std::cos(TWOPI * i.z() / nz);
+    }
+  }
+
+  Field3D src_radial_c2;
+  Field3D src_radial_c4;
+  const auto& vol = coords->cell_volume();
+
+  for (const std::string ddy_method : {"C2", "C4"}) {
+    Options ddy_opts;
+    ddy_opts["ddy"]["first"] = ddy_method;
+    DerivativeStore<Field3D>::getInstance().initialise(&ddy_opts);
+    DerivativeStore<Field2D>::getInstance().initialise(&ddy_opts);
+
+    Options state_3d = makeBaseState(P, T_3d, nu);
+    state_3d["fields"]["Apar_flutter"] = apar;
+    BraginskiiConduction comp("test+", options, nullptr);
+    comp.declareAllSpecies({"test+"});
+    comp.transform(state_3d);
+
+    const Field3D src_3d = state_3d["species"]["test+"]["energy_source"];
+    BoutReal total_power = 0.0;
+    BoutReal max_abs = 0.0;
+    int n_cells = 0;
+    BOUT_FOR_SERIAL(i, src_3d.getRegion("RGN_NOBNDRY")) {
+      const BoutReal cell_power = vol[i] * src_3d[i];
+      total_power += cell_power;
+      max_abs = std::max(max_abs, std::abs(cell_power));
+      ++n_cells;
+    }
+    EXPECT_GT(max_abs, 1e-2);
+    EXPECT_NEAR(total_power, 0.0, 1e-13 * max_abs * n_cells);
+
+    Options state_radial = makeBaseState(P, T_radial, nu);
+    state_radial["fields"]["Apar_flutter"] = apar;
+    comp.transform(state_radial);
+    if (ddy_method == "C2") {
+      src_radial_c2 = state_radial["species"]["test+"]["energy_source"].as<Field3D>();
+    } else {
+      src_radial_c4 = state_radial["species"]["test+"]["energy_source"].as<Field3D>();
+    }
+  }
+
+  BOUT_FOR_SERIAL(i, src_radial_c2.getRegion("RGN_NOBNDRY")) {
+    EXPECT_DOUBLE_EQ(src_radial_c4[i], src_radial_c2[i]);
+  }
+}
+
+TEST_F(BraginskiiFlutterTest, SecondTargetYGuardRowOfKappaParIsFilledWhenMYGIsTwo) {
+  // Reaction-set collision frequencies are only populated inside RGN_NOBNDRY (zero in Y
+  // guard cells), so both MYG = 2 target guard rows must be copied from the boundary row.
+  Field3D P{0.0};
+  Field3D nu{0.0};
+  Field3D T{1.0};
+  BOUT_FOR_SERIAL(i, P.getRegion("RGN_ALL")) { P[i] = 1.0 + 0.2 * i.y(); }
+  BOUT_FOR_SERIAL(i, nu.getRegion("RGN_NOBNDRY")) { nu[i] = 1.0; }
+
+  Options state = makeBaseState(P, T, nu);
+  BraginskiiConduction comp("test+", options, nullptr);
+  comp.declareAllSpecies({"test+"});
+  comp.transform(state);
+
+  const Field3D kappa_par = state["species"]["test+"]["kappa_par"];
+  for (int x = mesh_m.xstart; x <= mesh_m.xend; ++x) {
+    for (int z = 0; z < nz; ++z) {
+      EXPECT_DOUBLE_EQ(kappa_par(x, mesh_m.ystart - 1, z),
+                       kappa_par(x, mesh_m.ystart, z));
+      EXPECT_DOUBLE_EQ(kappa_par(x, mesh_m.ystart - 2, z),
+                       kappa_par(x, mesh_m.ystart, z));
+      EXPECT_DOUBLE_EQ(kappa_par(x, mesh_m.yend + 1, z), kappa_par(x, mesh_m.yend, z));
+      EXPECT_DOUBLE_EQ(kappa_par(x, mesh_m.yend + 2, z), kappa_par(x, mesh_m.yend, z));
+    }
+  }
+}

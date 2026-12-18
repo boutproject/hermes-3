@@ -42,8 +42,10 @@ struct BraginskiiConduction : public NamedComponent<BraginskiiConduction> {
   ///                                  self collisions and ie
   ///
   /// - <species name>
-  ///   - type                  Checks whether energy or pressure are evolved
-  ///   - thermal_conduction    Include parallel heat conduction? Default is true
+  ///   - type                         Checks whether energy or pressure are evolved
+  ///   - thermal_conduction           Include parallel heat conduction? Default is true
+  ///   - conduction_magnetic_flutter  Include magnetic-flutter conduction when
+  ///                                  Apar_flutter is set? Default is true
   ///
   BraginskiiConduction(const std::string& name, Options& alloptions, Solver*);
 
@@ -78,6 +80,7 @@ private:
       all_flow_ylow_conduction; ///< Conduction energy flow diagnostics
   /// Save more diagnostics?
   std::map<std::string, bool> all_diagnose;
+  std::map<std::string, bool> all_conduction_magnetic_flutter;
 
   bool use_petsc_operator; ///< Use Petsc operators for parallel heat conduction?
 
