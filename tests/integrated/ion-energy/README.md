@@ -19,8 +19,10 @@ launching code in `ion_energy_test.py` and retain outputs and logs in separate
 - `data/walls.inp` checks combined core controls, uniform core pressure potential,
   wall currents and summed work, X/Y MPI agreement, nonorthogonal geometry,
   open/closed diamagnetic targets, particle-flux consistency, corners, shifted
-  coordinates and checkpoint restart. Every case checks energy/particle ledgers
-  and diamagnetic summation by parts.
+  coordinates and checkpoint restart. Native kinetic diagnostics are compared
+  with reconstruction from ordinary fields, and shifted parallel transport is
+  checked against target export. Every case checks energy/particle ledgers and
+  diamagnetic summation by parts.
 
 ```sh
 python tests/integrated/ion-energy/runtest --exe build/hermes-3

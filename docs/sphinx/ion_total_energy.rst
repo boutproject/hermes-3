@@ -142,7 +142,8 @@ controls are described in :ref:`subsec-ion-energy-iteration-controls`.
 The forward operator and perpendicular energy share finite-volume X-Z
 faces, including cross metric g13, and obey integration by parts with wall
 work. Wall gradients belong to kinetic energy even when transport faces
-are closed. Use saved kinetic diagnostics for analysis.
+are closed. Kinetic energy can be reconstructed from ordinary fields using the
+same finite-volume stencil, as described in :ref:`subsec-ion-energy-balances`.
 
 The time evolution is
 
@@ -1038,15 +1039,180 @@ attributes; additional terms and RHS rates are saved with diagnostics.
 This supports power and particle accounting without storing every 3D flux
 or reproducing production operators in Python.
 
-Use xhermes on its ``total-energy`` branch. The
-``examples/tokamak-3D/turbulence-ion-energy/analyse.py`` script writes tables,
-histories and figures for energy and ion particles. Energy content includes
-Eion, electron thermal energy and electron parallel kinetic energy. The
-table begins with input_power, output_power, content_rate and power_imbalance,
-then separates ion/electron heating, core/PF/outer radial polarisation and
-other radial/sheath fluxes, followed by bulk-source diagnostics. Positive
-outward flux removes content. Content rates can use output differencing or
-saved RHS integrals when diagnostics are enabled.
+Use xhermes on its ``total-energy`` branch. After running the
+``examples/tokamak-3D/turbulence-ion-energy`` example, supply its mesh and run
+directory to the analysis script:
+
+.. code-block:: console
+
+   python -m pip install -e external/xhermes
+   python examples/tokamak-3D/turbulence-ion-energy/analyse.py \
+       --mesh /path/to/grid.nc --data /path/to/run
+
+The run directory needs ``BOUT.inp`` and ``BOUT.dmp.*.nc``; ``BOUT.settings``
+is optional. The script reads ``BOUT.inp`` explicitly. Output goes into
+``RUN/balance``, or the directory supplied with ``--output``. It writes three
+figures:
+
+* ``power-history.pdf``: signed external input, summed Y target power, core
+  power, outer (PF + SOL) power, energy accumulation ``-dE/dt``, and imbalance.
+  Time is in milliseconds and power in kW; zero is centered on the vertical axis.
+* ``power-average.pdf``: duration-weighted means of the same six channels,
+  labelled in kW, with colored segments described below. Heating is
+  positive/right and cooling negative/left.
+* ``energy-history.pdf``: electron thermal and unfloored ion thermal energy in
+  J, with ion parallel and perpendicular kinetic energies on a separate J axis.
+
+The mean-power bars retain the six channel totals and use these default segments:
+
+.. list-table:: Mean-power segments
+   :header-rows: 1
+
+   * - Channel
+     - Segments
+   * - External input
+     - Ion heating; electron heating
+   * - Divertor targets
+     - Ion energy; electron energy; electrical work
+   * - Core boundary
+     - Polarisation power
+   * - Outer boundaries (PF + SOL)
+     - PF polarisation; SOL polarisation; perpendicular electrical work
+   * - Energy accumulation
+     - Stored ion energy; electron energy
+   * - Imbalance
+     - Residual
+
+Electron energy combines thermal and parallel kinetic contributions; electron
+kinetic energy remains included without a separate segment. Ion target energy
+combines advected enthalpy and parallel kinetic energy with additional ion sheath
+heat. Electron target energy includes advected thermal energy, kinetic export
+and additional electron sheath heat. Electrical work is counted separately.
+
+Use ``--target-breakdown location`` to color the divertor bar by each physical
+target: inner/outer for single-null, or inner/outer lower/upper for double-null.
+The mapping follows mesh topology, including reversed inner/outer Y endpoints
+in upper-single-null meshes. The native ``_inner`` target suffix denotes an
+interior Y cut rather than the inner divertor.
+``--target-breakdown process`` instead separates ion advection, electron
+advection including kinetic export, additional ion/electron sheath heat, and
+electrical work. The default is ``--target-breakdown species``.
+
+Positive and negative segments stack separately from zero, so a row can show
+both influx and losses. A short black vertical line marks its signed net power,
+with the signed kW value next to the line. All rows use the same symmetric scale,
+sized to include the complete stacks. Tiny segments retain their numerical
+values even when they cannot be distinguished visually; the script prints
+nonzero component means alongside the channel totals.
+
+``xhermes.power_balance_parts(ds, energy, target_breakdown="species")`` returns
+the signed mean components as a ``channel``-by-``component`` DataArray in W.
+Pass the energy inventory returned by ``xhermes.power_balance``. The helper reads
+only scalar ledgers in its additional pass; storage uses endpoint changes in
+stored ion energy and combined electron energy. Component sums must reproduce
+the existing six mean powers, including their imbalance and any target-export
+discrepancy.
+
+The current scalar diagnostics do not separate ion target enthalpy from its
+kinetic flux, or perpendicular electrical power between PF and SOL. Radial
+``wall_power_*`` diagnostics measure current work with different wall weights
+and are not substitutes for the full polarisation or electrical power ledgers.
+
+All ``diagnose`` flags, including ``diagnose_component_sources``, can remain
+false. The required ordinary fields are ``Eion``, ``Pe``, ``phi``, ``Tion``,
+species densities and parallel momenta (or velocities). Source, target and
+regional power scalars are always saved. The loader converts to SI and the
+analysis processes one output at a time, excluding physical guards from
+domain integrals. Results cover the actual simulated toroidal sector;
+they are not multiplied by ``zperiod``.
+
+The helper ``xhermes.power_balance(ds)`` returns interval power histories,
+weighted means and energy histories. It supports the example's single ion,
+evolved electron pressure/momentum, electrostatic model with conservative
+FV polarisation. Use ``phi_solver = fv``, ``chi_solver = fv`` and the
+recommended core settings in :ref:`sec-ion_total_energy`: common-core zero
+current, surface-mean DC psi and diamagnetic pressures, closed Reynolds AC
+current and closed diamagnetic target current. Set each species'
+``bndry_flux = false`` and match its ``poloidal_flows`` to the ion-energy
+component. Diamagnetic transport must use ``form = divergence`` with
+``radial_boundary = closed`` or ``closed_average``; electron pressure uses
+the default ``p_div_v = false``. The example's collisions, classical
+low-density enhancement, conduction, viscosity and potential damping are
+supported. Additional source/transport components and nonzero unclassified
+boundary powers are rejected.
+
+For closed-domain ExB transport, a saved ``out_exb`` above the numerical
+tolerance ``1e-6 + 1e-10*max(1, |input|, |target power|)`` in W produces a
+warning. Analysis aborts if the magnitude exceeds 1000 W for either ion or
+electron power, or their sum, at any saved output. The cap applies before
+time averaging and to the simulated toroidal sector, so opposite species
+contributions or transient peaks cannot
+hide an above-threshold individual power. Missing or nonfinite ExB ledgers
+remain errors.
+
+The ExB conservation residual stays in the imbalance through the measured
+domain-energy change. It is not subtracted again as an accounted physical
+boundary loss, and no additional bar is introduced. The script reports the
+signed duration-weighted mean and peak magnitude of the summed ExB power;
+``xhermes.power_balance`` returns these in ``exb_mean_W`` and
+``exb_total_max_W`` attributes, with individual peak magnitudes in
+``exb_ion_max_W`` and ``exb_electron_max_W``. Positive ``out_exb`` is an
+energy-loss contribution to the otherwise unexplained imbalance. A warning
+does not establish that it is a physical boundary flux; for example, a
+nonlinear flux evaluated independently on Fourier-shifted grids at a core
+twist-shift connection can produce an internal conservation defect.
+
+Stored domain energy is the integral of ``Eion + 1.5*Pe`` plus electron
+parallel kinetic energy. Between adjacent outputs, native powers are averaged
+and storage is the negative secant energy derivative, at the interval midpoint.
+Target, core and outer outward powers enter with minus signs. The imbalance
+is the sum of these five signed terms. Means use interval durations, so mean
+storage equals the negative endpoint energy change divided by elapsed time.
+Two or four targets are identified by their saved mesh-presence ledgers.
+Targets include advection, sheath heat, signed electrical work and electron
+kinetic corrections, each counted once. Core power is the saved core
+polarisation power; outer power is PF plus SOL polarisation and perpendicular
+electrical transport under the required closures. Zero summed core work does
+not guarantee zero particle-carried core energy transport.
+
+``xhermes.inventory(ds, split_ions=True)`` reconstructs parallel kinetic
+energy using the density-floor velocity convention. Perpendicular energy uses
+the production X-Z face stencil, including arithmetic metric/coefficient
+averages, ``g13`` corner terms, periodic Z and physical wall gradients.
+Keep X guards and remove Y guards when loading. The pressure potential psi is
+reconstructed from ``Tion`` and densities, with area-weighted core-surface
+mean DC guards. ``xhermes.perpendicular_energy(ds, ds.phi)`` instead evaluates
+the ExB energy for comparison with pressure/vorticity; the default potential
+``phi + psi`` matches total ion energy. Both return SI energy density.
+The reference mass defaults to ``average_atomic_mass`` in the ion-energy or
+vorticity component, or can be supplied explicitly to the primitive.
+
+The plotted ion thermal energy is the signed remainder of stored ``Eion``
+after subtracting independently reconstructed kinetic energies. It is not
+clipped to zero. The inventory also returns ``ion_pressure_thermal`` from
+recovered pressures, ``ion_reassembled`` from pressure plus kinetic energies,
+and ``ion_reconstruction_error`` relative to stored ``Eion``. This exposes
+pressure-flooring differences without replacing the conserved storage energy.
+Enable ``evolve_vorticity_ion_energy:diagnose = true`` only when a comparison
+with the native kinetic fields is wanted.
+
+Pressure-form outputs without ``Eion`` are also supported by
+``xhermes.inventory(ds, split_ions=True)``. Ion energy is then assembled from
+recovered thermal and reconstructed kinetic energies. The pressure potential
+uses ion pressure only, with Neumann guards in the slab case. Saved species
+temperatures are used when present; otherwise recovered pressure is calculated
+from ordinary saved pressure and density using the production floors.
+``ion_pressure_recovery_error`` reports recovered minus raw thermal energy
+when raw ion pressures are available. The :ref:`subsec-2d-energy-comparison`
+example uses this support to compare the two formulations with a common
+``phi + psi`` kinetic diagnostic.
+
+The script reports the discrepancy between summed target advection and
+domain-integrated parallel transport. Older outputs missing an upper-Y face
+can still be plotted: the missing export remains visible as a large imbalance.
+No missing target flux is substituted or assigned to the outer wall.
+The general ``xhermes.balance`` and ``xhermes.table`` interfaces retain
+particle balances, equation-term diagnostics and optional saved RHS rates.
 
 Bulk terms describe integrated equation sources and exchanges; they must
 be checked for cancellation, rather than labelled boundary flux solely to
@@ -1085,6 +1251,7 @@ The integrated ``ion-energy`` test uses ``hermes-3`` to check closed conservatio
 recovery sources and wall/target boundaries. Its wall cases cover core,
 private-flux and outer-wall regions, nonorthogonal and shifted geometry,
 MPI decompositions and checkpoint restart. Checks include energy and particle
-ledgers, diamagnetic summation by parts and summed wall work.
+ledgers, kinetic-energy reconstruction, shifted parallel target export,
+diamagnetic summation by parts and summed wall work.
 
 See :ref:`subsec-ion-energy-tests` for property and continuum coverage.

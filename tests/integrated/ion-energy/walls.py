@@ -9,6 +9,7 @@ import numpy as np
 import xhermes
 from boututils.run_wrapper import launch_safe
 from ion_energy_test import launch, parser
+from xhermes.balance import _integral, _kinetic, _terms
 
 HERE = Path(__file__).resolve().parent
 cli = parser(__doc__)
@@ -221,6 +222,29 @@ nonorthogonal = reference
 assert float(abs(nonorthogonal.g13).max()) > 0
 assert float(nonorthogonal.ion_chi.isel(x=2, y=slice(8, 24)).std("z").max()) > 1e-12
 assert float(abs(nonorthogonal.wall_current_core_chi_ac).max()) < 1e-11
+# Compare ordinary-field reconstruction with native kinetic diagnostics,
+# retaining physical wall gradients and the surface-mean core psi guard.
+with xhermes.open(
+    args.output_root / "hybrid-1x4",
+    keep_xboundaries=True,
+    keep_yboundaries=False,
+) as saved:
+    saved = saved.load(scheduler="synchronous")
+    physical = {saved.metadata["bout_xdim"]: slice(2, -2)}
+    reconstructed = xhermes.perpendicular_energy(saved).isel(physical)
+    np.testing.assert_allclose(
+        reconstructed,
+        saved.ion_KE_perp.isel(physical),
+        rtol=1e-9,
+        atol=1e-14,
+    )
+    parallel = sum(_kinetic(saved, s) for s in saved.metadata["ion_species"])
+    np.testing.assert_allclose(
+        parallel.isel(physical),
+        saved.ion_KE_parallel.isel(physical),
+        rtol=1e-10,
+        atol=1e-14,
+    )
 for weight in ("phi", "psi_dc", "psi_ac"):
     terms = [
         nonorthogonal[f"wall_power_core_{channel}_{weight}"]
@@ -337,6 +361,29 @@ for label, options in target_cases:
             )
     if "shifted" in label:
         assert float(abs(closed.zShift).max()) > 0
+        with xhermes.open(
+            args.output_root / label,
+            keep_xboundaries=False,
+            keep_yboundaries=False,
+        ) as saved:
+            saved = saved.load(scheduler="synchronous")
+            terms = _terms(saved)
+            targets = ("lower_y", "upper_y", "lower_y_inner", "upper_y_inner")
+            for quantity in ("ion_energy", "thermal_e"):
+                exported = sum(terms[quantity, "target_" + side] for side in targets)
+                np.testing.assert_allclose(
+                    terms[quantity, "out_parallel"],
+                    exported,
+                    rtol=1e-10,
+                    atol=1e-12,
+                )
+            np.testing.assert_allclose(
+                _integral(saved, saved.DivEparallel),
+                terms["ion_energy", "out_parallel"],
+                rtol=1e-10,
+                atol=1e-12,
+            )
+            assert float(abs(terms["kinetic_e", "target_upper_y"]).max()) > 0
 print("Target current, particle consistency, corners and shifted SBP checks passed")
 
 
