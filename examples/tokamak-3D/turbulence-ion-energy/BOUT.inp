@@ -48,7 +48,7 @@ diagnose_component_sources = false
 
 # Experimental recovery sources; time is in units of 1/Omega_ci.
 floor_recovery = true
-floor_recovery_time = 10
+floor_recovery_time = 1   # /Omega_ci
 floor_recovery_temperature = 0.1 # eV, defining the small pressure/Eion floors
 
 [sound_speed]
@@ -83,6 +83,9 @@ phi_max_iterations = 400
 external_heating = 1.5 * Pe:source # Convert pressure source to energy source
 source_only_in_core = true
 
+hyper_z = 1e-3
+parallel_cooling_epsilon = 0.1  # Pa
+
 [Eion]
 function = 1.5 * Pe:function # Initial condition
 
@@ -108,6 +111,9 @@ low_density_max_multiplier = 1000
 
 diagnose = false
 
+[braginskii_collisions]
+ei_frequency_ceiling = 1e8  # s^-1; default -1 disables it
+
 ################################################################
 # Electrons
 
@@ -122,8 +128,10 @@ bndry_flux = false      # Allow ExB fluxes through boundaries?
 poloidal_flows = true   # Include poloidal ExB flow?
 
 numerical_viscous_heating = true  # Return parallel numerical dissipation to heat
+parallel_cooling_epsilon = 0.1  # Pa; default 0 disables it
 
-diagnose = false # Save additional diagnostics?
+hyper_z = 1e-3
+diagnose = false
 
 [Pe]
 function = 3*(1.0 - 0.9*mesh:xcoord)^2
@@ -148,6 +156,7 @@ charge = 1
 bndry_flux = false
 poloidal_flows = true
 
+hyper_z = 1e-3
 diagnose = false
 
 [Nd+]
@@ -159,7 +168,7 @@ flux = 3e21 # /s
 # Source calibration factor
 # sum( Se_src[x,y] * J*dx*dy*2pi )
 # Note: Depends on source shape and mesh
-shape_factor = 1.0061015504152746
+shape_factor = 14.325989540821935
 
 source = flux * shape_factor * exp(-((x - 0.05)/0.05)^2)
 source_only_in_core = true
