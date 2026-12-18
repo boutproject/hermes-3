@@ -3,6 +3,17 @@
 #define SHEATH_BOUNDARY_SIMPLE_H
 
 #include "component.hxx"
+#include "guarded_options.hxx"
+
+#include <bout/bout_enum_class.hxx>
+#include <bout/bout_types.hxx>
+#include <bout/field3d.hxx>
+#include <bout/options.hxx>
+#include <bout/yboundary_regions.hxx>
+
+#include <string>
+
+BOUT_ENUM_CLASS_NS(hermes, SheathLimitMode, limit, exponential, linear);
 
 /// Boundary condition at the wall in Y
 ///
@@ -27,7 +38,7 @@ struct SheathBoundarySimple : public NamedComponent<SheathBoundarySimple> {
   ///   - secondary_electron_coef  Effective secondary electron emission coefficient
   ///   - sin_alpha                Sine of the angle between magnetic field line and wall surface (0 to 1)
   ///   - always_set_phi           Always set phi field? Default is to only modify if already set
-  SheathBoundarySimple(std::string name, Options& options, Solver*);
+  SheathBoundarySimple(const std::string& name, Options& options, Solver* solver);
 
   void outputVars(Options& state) override;
 
@@ -57,8 +68,15 @@ private:
 
   bool no_flow; ///< No flow speed, only remove energy
 
-  BoutReal density_boundary_mode, pressure_boundary_mode,
-      temperature_boundary_mode; ///< BC mode: 0=LimitFree, 1=ExponentialFree, 2=LinearFree
+  /// BC for density
+  hermes::SheathLimitMode density_boundary_mode;
+  /// BC for pressure
+  hermes::SheathLimitMode pressure_boundary_mode;
+  /// BC for temperature
+  hermes::SheathLimitMode temperature_boundary_mode;
+
+  /// Iterator over Y boundaries
+  bout::boundary::YBoundary ybndry;
 
   ///
   /// # Inputs

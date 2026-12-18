@@ -1,11 +1,30 @@
-#include <algorithm>
-
-#include "../include/hermes_utils.hxx"
 #include "../include/sheath_boundary_simple.hxx"
+#include "../include/hermes_utils.hxx"
+#include "component.hxx"
+#include "guarded_options.hxx"
+#include "permissions.hxx"
 
+#include <bout/assert.hxx>
+#include <bout/boundary_region.hxx>
+#include <bout/boundary_region_iter.hxx>
+#include <bout/bout_types.hxx>
+#include <bout/boutexception.hxx>
 #include <bout/constants.hxx>
+#include <bout/coordinates.hxx>
 #include <bout/field.hxx>
+#include <bout/field3d.hxx>
+#include <bout/globals.hxx>
 #include <bout/mesh.hxx>
+#include <bout/options.hxx>
+#include <bout/sys/range.hxx>
+#include <bout/utils.hxx>
+#include <bout/yboundary_regions.hxx>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+#include <fmt/format.h>
 
 using bout::globals::mesh;
 
@@ -18,12 +37,8 @@ namespace {
 ///         ^ boundary
 ///
 /// exp( 2*log(fc) - log(fm) )
-/// Mode 0: default (exponential extrapolation if decreases, Neumann if increases)
-/// Mode 1: always exponential extrapolation
-/// Mode 2: always linear extrapolation
-
-BoutReal limitFree(BoutReal fm, BoutReal fc, BoutReal mode) {
-  if ((fm < fc) && (mode == 0)) {
+BoutReal limitFree(BoutReal fm, BoutReal fc, hermes::SheathLimitMode mode) {
+  if ((fm < fc) && (mode == hermes::SheathLimitMode::limit)) {
     return fc; // Neumann rather than increasing into boundary
   }
   if (fm < 1e-10) {
@@ -31,15 +46,15 @@ BoutReal limitFree(BoutReal fm, BoutReal fc, BoutReal mode) {
   }
 
   BoutReal fp = 0;
-  if ((mode == 0) || (mode == 1)) {
-    fp = SQ(fc) / fm; // Exponential
-  } else if (mode == 2) {
-    fp = 2.0 * fc - fm; // Linear
-  } else {
-    throw BoutException("Unknown boundary mode");
+  switch (mode) {
+  case hermes::SheathLimitMode::limit:
+  case hermes::SheathLimitMode::exponential:
+    fp = SQ(fc) / fm;
+    break;
+  case hermes::SheathLimitMode::linear:
+    fp = (2.0 * fc) - fm;
+    break;
   }
-
-  return fp; // Extrapolation
 
 #if CHECKLEVEL >= 2
   if (!std::isfinite(fp)) {
@@ -50,24 +65,123 @@ BoutReal limitFree(BoutReal fm, BoutReal fc, BoutReal mode) {
   return fp;
 }
 
+template <class T>
+BoutReal limitFree(T point, const Field3D& f, hermes::SheathLimitMode mode) {
+  if (point.valid() < 1) {
+    return limitFree(point.current(f), point.current(f), mode);
+  }
+  return limitFree(point.prev(f), point.current(f), mode);
+}
+
+/// Calculate potential phi assuming zero current
+Field3D calculate_phi(GuardedOptions& allspecies, const bout::boundary::YBoundary& ybndry,
+                      const Field3D& Ne, const Field3D& Te, BoutReal Me, BoutReal Ge,
+                      const Field3D& wall_potential,
+                      hermes::SheathLimitMode density_boundary_mode,
+                      hermes::SheathLimitMode temperature_boundary_mode,
+                      BoutReal sheath_ion_polytropic) {
+
+  // Need to sum  n_i Z_i C_i over all ion species
+  //
+  // To avoid looking up species for every grid point, this
+  // loops over the boundaries once per species.
+  Field3D ion_sum = 0.0;
+
+  // Iterate through charged ion species
+  for (auto& kv : allspecies.getChildren()) {
+    const GuardedOptions species = kv.second;
+
+    if ((kv.first == "e") or !species.isSet("charge")
+        or (get<BoutReal>(species["charge"]) == 0.0)) {
+      continue; // Skip electrons and non-charged ions
+    }
+
+    const Field3D Ni = getNoBoundary<Field3D>(species["density"]);
+    const Field3D Ti = getNoBoundary<Field3D>(species["temperature"]);
+    const BoutReal Mi = getNoBoundary<BoutReal>(species["AA"]);
+    const BoutReal Zi = getNoBoundary<BoutReal>(species["charge"]);
+    Field3D Vi = species.isSet("velocity")
+                     ? toFieldAligned(getNoBoundary<Field3D>(species["velocity"]))
+                     : zeroFrom(Ni);
+
+    ybndry.iter([&](const bout::boundary::BoundaryIterator auto& point) {
+      if (std::abs(point.offset()) == 1) {
+        //const auto i = point.ind();
+
+        // Free gradient of log density and temperature
+        // This ensures that the guard cell values remain positive
+        // exp( 2*log(N[i]) - log(N[ip]) )
+
+        const BoutReal Ni_im = limitFree(point, Ni, density_boundary_mode);
+        const BoutReal Ti_im = limitFree(point, Ti, temperature_boundary_mode);
+        const BoutReal Te_im = limitFree(point, Te, temperature_boundary_mode);
+
+        // Calculate sheath values at half-way points (cell edge)
+        const BoutReal nisheath = 0.5 * (Ni_im + point.current(Ni));
+        // electron temperature
+        const BoutReal tesheath = floor(0.5 * (Te_im + point.current(Te)), 1e-5);
+        // ion temperature
+        const BoutReal tisheath = floor(0.5 * (Ti_im + point.current(Ti)), 1e-5);
+
+        // Sound speed
+        BoutReal C_i = sqrt((sheath_ion_polytropic * tisheath + Zi * tesheath) / Mi);
+        BoutReal visheath = point.is_lower() ? std::min(point.current(Vi), -C_i)
+                                             : std::max(point.current(Vi), C_i);
+
+        point.current(ion_sum) += point.dir() * Zi * nisheath * visheath;
+      }
+    });
+  }
+
+  Field3D phi = emptyFrom(Ne);
+
+  // ion_sum now contains the ion current, sum Z_i n_i C_i over all ion species
+  // at mesh->ystart and mesh->yend indices
+  ybndry.iter([&](const bout::boundary::BoundaryIterator auto& point) {
+    const BoutReal Ne_im = limitFree(point, Ne, density_boundary_mode);
+    const BoutReal Te_im = limitFree(point, Te, temperature_boundary_mode);
+
+    // Calculate sheath values at half-way points (cell edge)
+    const BoutReal nesheath = 0.5 * (Ne_im + point.current(Ne));
+    const BoutReal tesheath = floor(0.5 * (Te_im + point.current(Te)), 1e-5);
+
+    // Note: Floor on nesheath is the same as on ion_sum so that the ratio is
+    // 1 when both go to zero (implying a flow velocity of 1).
+    point.current(phi) =
+        tesheath
+        * log(sqrt(tesheath / (Me * TWOPI)) * (1. - Ge) * floor(nesheath, 1e-5)
+              / floor(point.current(ion_sum), 1e-5));
+
+    // Add bias potential
+    point.current(phi) += point.current(wall_potential);
+    // Constant into sheath
+    point.prev(phi) = point.next(phi) = point.current(phi);
+  });
+
+  return phi;
+}
+
 } // namespace
 
-SheathBoundarySimple::SheathBoundarySimple(std::string name, Options& alloptions, Solver*)
-    : NamedComponent(name, {
-                               readIfSet("species:e:AA"),
-                               writeBoundaryFinal("species:e:{e_boundary}"),
-                               readWrite("species:e:energy_source"),
-                               readWrite("species:e:energy_flow_ylow"),
-                               writeBoundaryFinalIfSet("species:e:{e_optional}"),
-                               writeBoundaryReadInteriorIfSet("species:e:pressure"),
-                               readIfSet("species:{all_species}:charge"),
-                               readOnly("species:{ions}:AA"),
-                               readWrite("species:{ions}:energy_source"),
-                               readWrite("species:{ions}:energy_flow_ylow"),
-                               writeBoundaryFinal("species:{ions}:{ion_boundary}"),
-                               writeBoundaryReadInteriorIfSet("species:{ions}:pressure"),
-                               writeBoundaryFinalIfSet("species:{ions}:{ion_optional}"),
-                           }) {
+SheathBoundarySimple::SheathBoundarySimple(const std::string& name, Options& alloptions,
+                                           [[maybe_unused]] Solver* solver)
+    : NamedComponent(name,
+                     {
+                         readIfSet("species:e:AA"),
+                         writeBoundaryFinal("species:e:{e_boundary}"),
+                         readWrite("species:e:energy_source"),
+                         readWrite("species:e:energy_flow_ylow"),
+                         writeBoundaryFinalIfSet("species:e:{e_optional}"),
+                         writeBoundaryReadInteriorIfSet("species:e:pressure"),
+                         readIfSet("species:{all_species}:charge"),
+                         readOnly("species:{ions}:AA"),
+                         readWrite("species:{ions}:energy_source"),
+                         readWrite("species:{ions}:energy_flow_ylow"),
+                         writeBoundaryFinal("species:{ions}:{ion_boundary}"),
+                         writeBoundaryReadInteriorIfSet("species:{ions}:pressure"),
+                         writeBoundaryFinalIfSet("species:{ions}:{ion_optional}"),
+                     }),
+      ybndry(bout::globals::mesh->getCoordinates()->getYBoundary(&alloptions[name])) {
 
   Options& options = alloptions[name];
 
@@ -99,9 +213,6 @@ SheathBoundarySimple::SheathBoundarySimple(std::string name, Options& alloptions
                               .doc("Ion polytropic coefficient in Bohm sound speed")
                               .withDefault(1.0);
 
-  lower_y = options["lower_y"].doc("Boundary on lower y?").withDefault<bool>(true);
-  upper_y = options["upper_y"].doc("Boundary on upper y?").withDefault<bool>(true);
-
   always_set_phi =
       options["always_set_phi"]
           .doc("Always set phi field? Default is to only modify if already set")
@@ -124,18 +235,18 @@ SheathBoundarySimple::SheathBoundarySimple(std::string name, Options& alloptions
 
   density_boundary_mode =
       options["density_boundary_mode"]
-          .doc("BC mode: 0=LimitFree, 1=ExponentialFree, 2=LinearFree")
-          .withDefault<BoutReal>(1);
+          .doc("BC mode: limit, exponential, linear")
+          .withDefault<hermes::SheathLimitMode>(hermes::SheathLimitMode::exponential);
 
   pressure_boundary_mode =
       options["pressure_boundary_mode"]
-          .doc("BC mode: 0=LimitFree, 1=ExponentialFree, 2=LinearFree")
-          .withDefault<BoutReal>(1);
+          .doc("BC mode: limit, exponential, linear")
+          .withDefault<hermes::SheathLimitMode>(hermes::SheathLimitMode::exponential);
 
   temperature_boundary_mode =
       options["temperature_boundary_mode"]
-          .doc("BC mode: 0=LimitFree, 1=ExponentialFree, 2=LinearFree")
-          .withDefault<BoutReal>(1);
+          .doc("BC mode: limit, exponential, linear")
+          .withDefault<hermes::SheathLimitMode>(hermes::SheathLimitMode::exponential);
 
   diagnose = options["diagnose"]
                  .doc("Save additional output diagnostics")
@@ -152,7 +263,7 @@ SheathBoundarySimple::SheathBoundarySimple(std::string name, Options& alloptions
 void SheathBoundarySimple::transform_impl(GuardedOptions& state) {
 
   GuardedOptions allspecies = state["species"];
-  GuardedOptions electrons = allspecies["e"];
+  const GuardedOptions electrons = allspecies["e"];
 
   // Need electron properties
   // Not const because boundary conditions will be set
@@ -182,153 +293,11 @@ void SheathBoundarySimple::transform_impl(GuardedOptions& state) {
   // Electrostatic potential
   // If phi is set, use free boundary condition
   // If phi not set, calculate assuming zero current
-  Field3D phi;
-  if (IS_SET_NOBOUNDARY(state["fields"]["phi"])) {
-    phi = toFieldAligned(getNoBoundary<Field3D>(state["fields"]["phi"]));
-  } else {
-    // Calculate potential phi assuming zero current
-
-    // Need to sum  n_i Z_i C_i over all ion species
-    //
-    // To avoid looking up species for every grid point, this
-    // loops over the boundaries once per species.
-    ion_sum = 0.0;
-
-    // Iterate through charged ion species
-    for (auto& kv : allspecies.getChildren()) {
-      const GuardedOptions species = kv.second;
-
-      if ((kv.first == "e") or !species.isSet("charge")
-          or (get<BoutReal>(species["charge"]) == 0.0)) {
-        continue; // Skip electrons and non-charged ions
-      }
-
-      const Field3D Ni = getNoBoundary<Field3D>(species["density"]);
-      const Field3D Ti = getNoBoundary<Field3D>(species["temperature"]);
-      const BoutReal Mi = getNoBoundary<BoutReal>(species["AA"]);
-      const BoutReal Zi = getNoBoundary<BoutReal>(species["charge"]);
-      Field3D Vi = species.isSet("velocity")
-                       ? toFieldAligned(getNoBoundary<Field3D>(species["velocity"]))
-                       : zeroFrom(Ni);
-
-      if (lower_y) {
-        // Sum values, put result in mesh->ystart
-
-        for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
-          for (int jz = 0; jz < mesh->LocalNz; jz++) {
-            auto i = indexAt(Ni, r.ind, mesh->ystart, jz);
-            auto ip = i.yp();
-
-            // Free gradient of log density and temperature
-            // This ensures that the guard cell values remain positive
-            // exp( 2*log(N[i]) - log(N[ip]) )
-
-            const BoutReal Ni_im = limitFree(Ni[ip], Ni[i], density_boundary_mode);
-            const BoutReal Ti_im = limitFree(Ti[ip], Ti[i], temperature_boundary_mode);
-            const BoutReal Te_im = limitFree(Te[ip], Te[i], temperature_boundary_mode);
-
-            // Calculate sheath values at half-way points (cell edge)
-            const BoutReal nisheath = 0.5 * (Ni_im + Ni[i]);
-            const BoutReal tesheath =
-                floor(0.5 * (Te_im + Te[i]), 1e-5); // electron temperature
-            const BoutReal tisheath =
-                floor(0.5 * (Ti_im + Ti[i]), 1e-5); // ion temperature
-
-            // Sound speed squared
-            BoutReal C_i_sq = (sheath_ion_polytropic * tisheath + Zi * tesheath) / Mi;
-
-            const BoutReal visheath = std::min(Vi[i], -sqrt(C_i_sq));
-
-            ion_sum[i] -= Zi * nisheath * visheath;
-          }
-        }
-      }
-
-      if (upper_y) {
-        // Sum values, put results in mesh->yend
-
-        for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
-          for (int jz = 0; jz < mesh->LocalNz; jz++) {
-            auto i = indexAt(Ni, r.ind, mesh->yend, jz);
-            auto im = i.ym();
-
-            const BoutReal Ni_ip = limitFree(Ni[im], Ni[i], density_boundary_mode);
-            const BoutReal Ti_ip = limitFree(Ti[im], Ti[i], temperature_boundary_mode);
-            const BoutReal Te_ip = limitFree(Te[im], Te[i], temperature_boundary_mode);
-
-            // Calculate sheath values at half-way points (cell edge)
-            const BoutReal nisheath = 0.5 * (Ni_ip + Ni[i]);
-            const BoutReal tesheath =
-                floor(0.5 * (Te_ip + Te[i]), 1e-5); // electron temperature
-            const BoutReal tisheath =
-                floor(0.5 * (Ti_ip + Ti[i]), 1e-5); // ion temperature
-
-            BoutReal C_i_sq = (sheath_ion_polytropic * tisheath + Zi * tesheath) / Mi;
-
-            const BoutReal visheath = std::max(Vi[i], sqrt(C_i_sq));
-
-            ion_sum[i] += Zi * nisheath * visheath;
-          }
-        }
-      }
-    }
-
-    phi = emptyFrom(Ne);
-
-    // ion_sum now contains the ion current, sum Z_i n_i C_i over all ion species
-    // at mesh->ystart and mesh->yend indices
-    if (lower_y) {
-      for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
-        for (int jz = 0; jz < mesh->LocalNz; jz++) {
-          auto i = indexAt(phi, r.ind, mesh->ystart, jz);
-          auto ip = i.yp();
-
-          const BoutReal Ne_im = limitFree(Ne[ip], Ne[i], density_boundary_mode);
-          const BoutReal Te_im = limitFree(Te[ip], Te[i], temperature_boundary_mode);
-
-          // Calculate sheath values at half-way points (cell edge)
-          const BoutReal nesheath = 0.5 * (Ne_im + Ne[i]);
-          const BoutReal tesheath = floor(0.5 * (Te_im + Te[i]), 1e-5);
-
-          // Note: Floor on nesheath is the same as on ion_sum so that the ratio is
-          // 1 when both go to zero (implying a flow velocity of 1).
-          phi[i] = tesheath
-                   * log(sqrt(tesheath / (Me * TWOPI)) * (1. - Ge) * floor(nesheath, 1e-5)
-                         / floor(ion_sum[i], 1e-5));
-
-          const BoutReal phi_wall = wall_potential[i];
-          phi[i] += phi_wall; // Add bias potential
-
-          phi[i.yp()] = phi[i.ym()] = phi[i]; // Constant into sheath
-        }
-      }
-    }
-
-    if (upper_y) {
-      for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
-        for (int jz = 0; jz < mesh->LocalNz; jz++) {
-          auto i = indexAt(phi, r.ind, mesh->yend, jz);
-          auto im = i.ym();
-
-          const BoutReal Ne_ip = limitFree(Ne[im], Ne[i], density_boundary_mode);
-          const BoutReal Te_ip = limitFree(Te[im], Te[i], temperature_boundary_mode);
-
-          // Calculate sheath values at half-way points (cell edge)
-          const BoutReal nesheath = 0.5 * (Ne_ip + Ne[i]);
-          const BoutReal tesheath = floor(0.5 * (Te_ip + Te[i]), 1e-5);
-
-          phi[i] = tesheath
-                   * log(sqrt(tesheath / (Me * TWOPI)) * (1. - Ge) * floor(nesheath, 1e-5)
-                         / floor(ion_sum[i], 1e-5));
-
-          const BoutReal phi_wall = wall_potential[i];
-          phi[i] += phi_wall; // Add bias potential
-
-          phi[i.yp()] = phi[i.ym()] = phi[i];
-        }
-      }
-    }
-  }
+  Field3D phi = IS_SET_NOBOUNDARY(state["fields"]["phi"])
+                    ? toFieldAligned(getNoBoundary<Field3D>(state["fields"]["phi"]))
+                    : calculate_phi(allspecies, ybndry, Ne, Te, Me, Ge, wall_potential,
+                                    density_boundary_mode, temperature_boundary_mode,
+                                    sheath_ion_polytropic);
 
   // Field to capture total sheath heat flux for diagnostics
   Field3D electron_sheath_power_ylow = zeroFrom(Ne);
@@ -343,137 +312,80 @@ void SheathBoundarySimple::transform_impl(GuardedOptions& state) {
 
   hflux_e = zeroFrom(electron_energy_source); // sheath heat flux for diagnostics
 
-  if (lower_y) {
-    for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
-      for (int jz = 0; jz < mesh->LocalNz; jz++) {
-        auto i = indexAt(Ne, r.ind, mesh->ystart, jz);
-        auto ip = i.yp();
-        auto im = i.ym();
-
-        // Free gradient of log electron density and temperature
-        // Limited so that the values don't increase into the sheath
-        // This ensures that the guard cell values remain positive
-        // exp( 2*log(N[i]) - log(N[ip]) )
-
-        Ne[im] = limitFree(Ne[ip], Ne[i], density_boundary_mode);
-        Te[im] = limitFree(Te[ip], Te[i], temperature_boundary_mode);
-        Pe[im] = limitFree(Pe[ip], Pe[i], pressure_boundary_mode);
-
-        // Free boundary potential linearly extrapolated
-        phi[im] = 2 * phi[i] - phi[ip];
-
-        const BoutReal nesheath = 0.5 * (Ne[im] + Ne[i]);
-        const BoutReal tesheath = 0.5 * (Te[im] + Te[i]); // electron temperature
-        const BoutReal phi_wall = wall_potential[i];
-        const BoutReal phisheath = floor(
-            0.5 * (phi[im] + phi[i]), phi_wall); // Electron saturation at phi = phi_wall
-
-        // Electron velocity into sheath (< 0)
-        // Equal to Bohm for single ions and no currents
-        BoutReal vesheath = -sqrt(tesheath / (TWOPI * Me)) * (1. - Ge)
-                            * exp(-(phisheath - phi_wall) / floor(tesheath, 1e-5));
-
-        // Heat flux. Note: Here this is negative because vesheath < 0
-        BoutReal q = gamma_e * tesheath * nesheath * vesheath;
-
-        if (no_flow) {
-          vesheath = 0.0;
-        }
-
-        Ve[im] = 2 * vesheath - Ve[i];
-        NVe[im] = 2 * Me * nesheath * vesheath - NVe[i];
-
-        // Take into account the flow of energy due to fluid flow
-        // This is additional energy flux through the sheath
-        q -= (2.5 * tesheath + 0.5 * Me * SQ(vesheath)) * nesheath * vesheath;
-
-        // Cross-sectional area in XZ plane and cell volume
-        BoutReal da = (coord->J()[i] + coord->J()[im])
-                      / (sqrt(coord->g_22()[i]) + sqrt(coord->g_22()[im])) * 0.5
-                      * (coord->dx()[i] + coord->dx()[im]) * 0.5
-                      * (coord->dz()[i] + coord->dz()[im]); // [m^2]
-        BoutReal dv =
-            (coord->dx()[i] * coord->dy()[i] * coord->dz()[i] * coord->J()[i]); // [m^3]
-
-        // Get power and energy source
-        BoutReal heatflow = q * da;     // [W]
-        BoutReal power = heatflow / dv; // [Wm^-3]
-        electron_energy_source[i] += power;
-
-        // Total heat flux for diagnostic purposes
-        q = gamma_e * tesheath * nesheath * vesheath; // [Wm^-2]
-        hflux_e[i] += q * da / dv;                    // [Wm^-3]
-        electron_sheath_power_ylow[i] +=
-            heatflow; // [W], lower Y, so sheath boundary power placed in final domain cell
-      }
+  // Cross-sectional area in XZ plane and cell volume.
+  // Would be nice to cache these
+  auto da_dv_m = emptyFrom(coord->J()); // [m^-1]
+  auto da_dv_p = emptyFrom(coord->J()); // [m^-1]
+  for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
+    for (int jz = 0; jz < mesh->LocalNz; jz++) {
+      auto i = indexAt(Ne, r.ind, mesh->ystart, jz);
+      da_dv_m[i] = coord->cell_area_ylow()[i] / coord->cell_volume()[i];
     }
   }
-  if (upper_y) {
-    // This is essentially the same as at the lower y boundary
-    // except ystart -> yend, ip <-> im
-    //
-    for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
-      for (int jz = 0; jz < mesh->LocalNz; jz++) {
-        auto i = indexAt(Ne, r.ind, mesh->yend, jz);
-        auto ip = i.yp();
-        auto im = i.ym();
 
-        // Free gradient of log electron density and temperature
-        // This ensures that the guard cell values remain positive
-        // exp( 2*log(N[i]) - log(N[ip]) )
-
-        Ne[ip] = limitFree(Ne[im], Ne[i], density_boundary_mode);
-        Te[ip] = limitFree(Te[im], Te[i], temperature_boundary_mode);
-        Pe[ip] = limitFree(Pe[im], Pe[i], pressure_boundary_mode);
-
-        // Free boundary potential linearly extrapolated.
-        phi[ip] = 2 * phi[i] - phi[im];
-
-        const BoutReal nesheath = 0.5 * (Ne[ip] + Ne[i]);
-        const BoutReal tesheath = 0.5 * (Te[ip] + Te[i]); // electron temperature
-        const BoutReal phi_wall = wall_potential[i];
-        const BoutReal phisheath = floor(
-            0.5 * (phi[ip] + phi[i]), phi_wall); // Electron saturation at phi = phi_wall
-
-        // Electron velocity into sheath (> 0)
-        BoutReal vesheath = sqrt(tesheath / (TWOPI * Me)) * (1. - Ge)
-                            * exp(-(phisheath - phi_wall) / floor(tesheath, 1e-5));
-
-        // Heat flux. Note: Here this is positive because vesheath > 0
-        BoutReal q = gamma_e * tesheath * nesheath * vesheath;
-
-        if (no_flow) {
-          vesheath = 0.0;
-        }
-
-        Ve[ip] = 2 * vesheath - Ve[i];
-        NVe[ip] = 2. * Me * nesheath * vesheath - NVe[i];
-
-        // Take into account the flow of energy due to fluid flow
-        // This is additional energy flux through the sheath
-        q -= (2.5 * tesheath + 0.5 * Me * SQ(vesheath)) * nesheath * vesheath;
-
-        // Cross-sectional area in XZ plane and cell volume
-        BoutReal da = (coord->J()[i] + coord->J()[ip])
-                      / (sqrt(coord->g_22()[i]) + sqrt(coord->g_22()[ip])) * 0.5
-                      * (coord->dx()[i] + coord->dx()[ip]) * 0.5
-                      * (coord->dz()[i] + coord->dz()[ip]); // [m^2]
-        BoutReal dv =
-            (coord->dx()[i] * coord->dy()[i] * coord->dz()[i] * coord->J()[i]); // [m^3]
-
-        // Get power and energy source
-        BoutReal heatflow = q * da;     // [W]
-        BoutReal power = heatflow / dv; // [Wm^-3]
-        electron_energy_source[i] -= power;
-
-        // Total heat flux for diagnostic purposes
-        q = gamma_e * tesheath * nesheath * vesheath; // [Wm^-2]
-        hflux_e[i] -= q * da / dv;                    // [Wm^-3]
-        electron_sheath_power_ylow[ip] +=
-            heatflow; // [W]  Upper Y, so sheath boundary power on ylow side of inner guard cell
-      }
+  for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
+    for (int jz = 0; jz < mesh->LocalNz; jz++) {
+      auto i = indexAt(Ne, r.ind, mesh->yend, jz);
+      da_dv_p[i] = coord->cell_area_yhigh()[i] / coord->cell_volume()[i];
     }
   }
+
+  ybndry.iter([&](const bout::boundary::BoundaryIterator auto& point) {
+    // Free gradient of log electron density and temperature
+    // Limited so that the values don't increase into the sheath
+    // This ensures that the guard cell values remain positive
+    // exp( 2*log(N[i]) - log(N[ip]) )
+
+    point.next(Ne) = limitFree(point, Ne, density_boundary_mode);
+    point.next(Te) = limitFree(point, Te, temperature_boundary_mode);
+    point.next(Pe) = limitFree(point, Pe, pressure_boundary_mode);
+
+    // Free boundary potential linearly extrapolated
+    point.next(phi) = limitFree(point, phi, hermes::SheathLimitMode::linear);
+
+    const BoutReal nesheath = 0.5 * (point.next(Ne) + point.current(Ne));
+    const BoutReal tesheath =
+        0.5 * (point.next(Te) + point.current(Te)); // electron temperature
+    const BoutReal phi_wall = point.current(wall_potential);
+    // Electron saturation at phi = phi_wall
+    const BoutReal phisheath =
+        floor(0.5 * (point.next(phi) + point.current(phi)), phi_wall);
+
+    // Electron velocity into sheath (< 0)
+    // Equal to Bohm for single ions and no currents
+    const BoutReal vesheath = point.dir() * sqrt(tesheath / (TWOPI * Me)) * (1. - Ge)
+                              * exp(-(phisheath - phi_wall) / floor(tesheath, 1e-5));
+
+    const BoutReal vesheath_flow = no_flow ? 0.0 : vesheath;
+
+    // Heat flux. Note: Here this is negative because vesheath < 0
+    const BoutReal q = (gamma_e * tesheath * nesheath * vesheath)
+                       // Take into account the flow of energy due to fluid flow
+                       // This is additional energy flux through the sheath
+                       - (((2.5 * tesheath) + (0.5 * Me * SQ(vesheath_flow))) * nesheath
+                          * vesheath_flow);
+
+    point.next(Ve) = 2 * vesheath_flow - point.current(Ve);
+    point.next(NVe) = 2 * Me * nesheath * vesheath_flow - point.current(NVe);
+
+    // Cross-sectional area in XZ plane and cell volume
+    const auto& da = point.current(point.is_lower() ? coord->cell_area_ylow()
+                                                    : coord->cell_area_yhigh());
+    const auto& da_dv = point.current(point.is_lower() ? da_dv_m : da_dv_p);
+
+    // Get power and energy source
+    const BoutReal heatflow = q * da;                                      // [W]
+    const BoutReal power = heatflow / point.current(coord->cell_volume()); // [Wm^-3]
+    point.current(electron_energy_source) -= point.dir() * power;
+
+    // Total heat flux for diagnostic purposes
+    const BoutReal q_no_flow = gamma_e * tesheath * nesheath * vesheath_flow; // [Wm^-2]
+    point.current(hflux_e) -= point.dir() * q_no_flow * da_dv;                // [Wm^-3]
+    // lower Y: sheath boundary power placed in final domain cell
+    // upper Y: sheath boundary power placed in ylow side of inner guard cell
+    const auto i_power = point.is_lower() ? 1 : 0;
+    point.at(electron_sheath_power_ylow, i_power) += heatflow; // [W]
+  });
 
   set(diagnostics["e"]["energy_source"], hflux_e);
 
@@ -516,7 +428,7 @@ void SheathBoundarySimple::transform_impl(GuardedOptions& state) {
       continue; // Skip electrons
     }
 
-    GuardedOptions species = allspecies[kv.first]; // Note: Need non-const
+    const GuardedOptions species = allspecies[kv.first]; // Note: Need non-const
 
     // Ion charge
     const BoutReal Zi = species.isSet("charge") ? get<BoutReal>(species["charge"]) : 0.0;
@@ -559,143 +471,63 @@ void SheathBoundarySimple::transform_impl(GuardedOptions& state) {
     // Field to capture total sheath heat flux for diagnostics
     Field3D ion_sheath_power_ylow = zeroFrom(Ne);
 
-    if (lower_y) {
-      for (RangeIterator r = mesh->iterateBndryLowerY(); !r.isDone(); r++) {
-        for (int jz = 0; jz < mesh->LocalNz; jz++) {
-          auto i = indexAt(Ne, r.ind, mesh->ystart, jz);
-          auto ip = i.yp();
-          auto im = i.ym();
+    ybndry.iter([&](const bout::boundary::BoundaryIterator auto& point) {
+      // Free gradient of log electron density and temperature
+      // This ensures that the guard cell values remain positive
+      // exp( 2*log(N[i]) - log(N[ip]) )
+      point.next(Ni) = limitFree(point, Ni, density_boundary_mode);
+      point.next(Ti) = limitFree(point, Ti, temperature_boundary_mode);
+      point.next(Pi) = limitFree(point, Pi, pressure_boundary_mode);
 
-          // Free gradient of log electron density and temperature
-          // This ensures that the guard cell values remain positive
-          // exp( 2*log(N[i]) - log(N[ip]) )
+      // Calculate sheath values at half-way points (cell edge)
+      const BoutReal nisheath = 0.5 * (point.next(Ni) + point.current(Ni));
+      // electron temperature
+      const BoutReal tesheath = floor(0.5 * (point.next(Te) + point.current(Te)), 1e-5);
+      // ion temperature
+      const BoutReal tisheath = floor(0.5 * (point.next(Ti) + point.current(Ti)), 1e-5);
 
-          Ni[im] = limitFree(Ni[ip], Ni[i], density_boundary_mode);
-          Ti[im] = limitFree(Ti[ip], Ti[i], temperature_boundary_mode);
-          Pi[im] = limitFree(Pi[ip], Pi[i], pressure_boundary_mode);
+      // Ion speed into sheath
+      const BoutReal C_i =
+          sqrt(((sheath_ion_polytropic * tisheath) + (Zi * tesheath)) / Mi);
 
-          // Calculate sheath values at half-way points (cell edge)
-          const BoutReal nisheath = 0.5 * (Ni[im] + Ni[i]);
-          const BoutReal tesheath =
-              floor(0.5 * (Te[im] + Te[i]), 1e-5); // electron temperature
-          const BoutReal tisheath =
-              floor(0.5 * (Ti[im] + Ti[i]), 1e-5); // ion temperature
+      // Negative -> into sheath
+      const BoutReal visheath = point.is_lower() ? std::min(point.current(Vi), -C_i)
+                                                 : std::max(point.current(Vi), C_i);
+      const BoutReal visheath_flow = no_flow ? 0.0 : visheath;
 
-          // Ion speed into sheath
-          BoutReal C_i_sq = (sheath_ion_polytropic * tisheath + Zi * tesheath) / Mi;
+      // Note: Here this is negative because visheath < 0
+      const BoutReal q = (gamma_i * tisheath * nisheath * visheath)
+                         // Take into account the flow of energy due to fluid flow
+                         // This is additional energy flux through the sheath
+                         - (((2.5 * tisheath) + (0.5 * Mi * SQ(visheath_flow))) * nisheath
+                            * visheath_flow);
 
-          // Negative -> into sheath
-          BoutReal visheath = std::min(Vi[i], -sqrt(C_i_sq));
+      // Set boundary conditions on flows
+      point.next(Vi) = 2. * visheath_flow - point.current(Vi);
+      point.next(NVi) = 2. * Mi * nisheath * visheath_flow - point.current(NVi);
 
-          // Note: Here this is negative because visheath < 0
-          BoutReal q = gamma_i * tisheath * nisheath * visheath;
+      // Cross-sectional area in XZ plane and cell volume
+      const auto& da = point.current(point.is_lower() ? coord->cell_area_ylow()
+                                                      : coord->cell_area_yhigh());
+      const auto& da_dv = point.current(point.is_lower() ? da_dv_m : da_dv_p);
 
-          if (no_flow) {
-            visheath = 0.0;
-          }
+      // Get power and energy source
+      const BoutReal heatflow = q * da;                                      // [W]
+      const BoutReal power = heatflow / point.current(coord->cell_volume()); // [Wm^-3]
+      ASSERT2(std::isfinite(power));
+      point.current(energy_source) -= point.dir() * power;
+      // Diagnostics only
+      point.current(particle_source) -=
+          point.dir() * nisheath * visheath_flow * da_dv; // [m^-3s^-1]
 
-          // Set boundary conditions on flows
-          Vi[im] = 2. * visheath - Vi[i];
-          NVi[im] = 2. * Mi * nisheath * visheath - NVi[i];
-
-          // Take into account the flow of energy due to fluid flow
-          // This is additional energy flux through the sheath
-          q -= (2.5 * tisheath + 0.5 * Mi * SQ(visheath)) * nisheath * visheath;
-
-          // Cross-sectional area in XZ plane and cell volume
-          BoutReal da = (coord->J()[i] + coord->J()[ip])
-                        / (sqrt(coord->g_22()[i]) + sqrt(coord->g_22()[ip])) * 0.5
-                        * (coord->dx()[i] + coord->dx()[ip]) * 0.5
-                        * (coord->dz()[i] + coord->dz()[ip]); // [m^2]
-          BoutReal dv =
-              (coord->dx()[i] * coord->dy()[i] * coord->dz()[i] * coord->J()[i]); // [m^3]
-
-          // Get power and energy source
-          BoutReal heatflow = q * da;     // [W]
-          BoutReal power = heatflow / dv; // [Wm^-3]
-          ASSERT2(std::isfinite(power));
-          energy_source[i] += power;
-          particle_source[i] +=
-              nisheath * visheath * da / dv; // [m^-3s^-1] Diagnostics only
-
-          // Total heat flux for diagnostic purposes
-          q = gamma_i * tisheath * nisheath * visheath; // [Wm^-2]
-          hflux_i[i] += q * da / dv;                    // [Wm^-3]
-          ion_sheath_power_ylow[i] +=
-              heatflow; // [W] lower Y, so power placed in final domain cell
-        }
-      }
-    }
-    if (upper_y) {
-      // Note: This is essentially the same as the lower boundary,
-      // but with directions reversed e.g. ystart -> yend, ip <-> im
-      //
-      for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
-        for (int jz = 0; jz < mesh->LocalNz; jz++) {
-          auto i = indexAt(Ne, r.ind, mesh->yend, jz);
-          auto ip = i.yp();
-          auto im = i.ym();
-
-          // Free gradient of log electron density and temperature
-          // This ensures that the guard cell values remain positive
-          // exp( 2*log(N[i]) - log(N[ip]) )
-
-          Ni[ip] = limitFree(Ni[im], Ni[i], density_boundary_mode);
-          Ti[ip] = limitFree(Ti[im], Ti[i], temperature_boundary_mode);
-          Pi[ip] = limitFree(Pi[im], Pi[i], pressure_boundary_mode);
-
-          // Calculate sheath values at half-way points (cell edge)
-          const BoutReal nisheath = 0.5 * (Ni[ip] + Ni[i]);
-          const BoutReal tesheath =
-              floor(0.5 * (Te[ip] + Te[i]), 1e-5); // electron temperature
-          const BoutReal tisheath =
-              floor(0.5 * (Ti[ip] + Ti[i]), 1e-5); // ion temperature
-
-          // Ion speed into sheath
-          BoutReal C_i_sq = (sheath_ion_polytropic * tisheath + Zi * tesheath) / Mi;
-
-          // Positive -> into sheath
-          BoutReal visheath = std::max(Vi[i], sqrt(C_i_sq));
-
-          BoutReal q = gamma_i * tisheath * nisheath * visheath;
-
-          if (no_flow) {
-            visheath = 0.0;
-          }
-
-          // Set boundary conditions on flows
-          Vi[ip] = 2. * visheath - Vi[i];
-          NVi[ip] = 2. * Mi * nisheath * visheath - NVi[i];
-
-          // Take into account the flow of energy due to fluid flow
-          // This is additional energy flux through the sheath
-          // Note: Here this is positive because visheath > 0
-          q -= (2.5 * tisheath + 0.5 * Mi * SQ(visheath)) * nisheath * visheath;
-
-          // Cross-sectional area in XZ plane and cell volume
-          BoutReal da = (coord->J()[i] + coord->J()[ip])
-                        / (sqrt(coord->g_22()[i]) + sqrt(coord->g_22()[ip])) * 0.5
-                        * (coord->dx()[i] + coord->dx()[ip]) * 0.5
-                        * (coord->dz()[i] + coord->dz()[ip]); // [m^2]
-          BoutReal dv =
-              (coord->dx()[i] * coord->dy()[i] * coord->dz()[i] * coord->J()[i]); // [m^3]
-
-          // Get power and energy source
-          BoutReal heatflow = q * da;     // [W]
-          BoutReal power = heatflow / dv; // [Wm^-3]
-          ASSERT2(std::isfinite(power));
-          energy_source[i] -= power; // Note: Sign negative because power > 0
-          particle_source[i] -=
-              nisheath * visheath * da / dv; // [m^-3s^-1] Diagnostics only
-
-          // Total heat flux for diagnostic purposes
-          q = gamma_i * tisheath * nisheath * visheath; // [Wm^-2]
-          hflux_i[i] -= q * da / dv;                    // [Wm^-3]
-          ion_sheath_power_ylow[ip] +=
-              heatflow; // [W]  Upper Y, so sheath boundary power on ylow side of inner guard cell
-        }
-      }
-    }
+      // Total heat flux for diagnostic purposes
+      const BoutReal q_no_flow = gamma_i * tisheath * nisheath * visheath_flow; // [Wm^-2]
+      point.current(hflux_i) -= point.dir() * q_no_flow * da_dv;                // [Wm^-3]
+      // lower Y: sheath boundary power placed in final domain cell
+      // upper Y: sheath boundary power placed in ylow side of inner guard cell
+      const auto i_power = point.is_lower() ? 1 : 0;
+      point.at(ion_sheath_power_ylow, i_power) += heatflow;
+    });
 
     // Finished boundary conditions for this species
     // Put the modified fields back into the state.
@@ -734,16 +566,12 @@ void SheathBoundarySimple::outputVars(Options& state) {
   auto Nnorm = get<BoutReal>(state["Nnorm"]);
   auto Omega_ci = get<BoutReal>(state["Omega_ci"]);
   auto Tnorm = get<BoutReal>(state["Tnorm"]);
-  BoutReal Pnorm = SI::qe * Tnorm * Nnorm; // Pressure normalisation
+  const BoutReal Pnorm = SI::qe * Tnorm * Nnorm; // Pressure normalisation
 
   if (diagnose) {
     /// Iterate through the first species in each collision pair
-    const std::map<std::string, Options>& level1 = diagnostics.getChildren();
-    for (auto s1 = std::begin(level1); s1 != std::end(level1); ++s1) {
-      auto species_name = s1->first;
-      const Options& section = diagnostics[species_name];
-
-      set_with_attrs(state[{"E" + species_name + "_sheath"}],
+    for (const auto& [species_name, section] : diagnostics.getChildren()) {
+      set_with_attrs(state[fmt::format("E{}_sheath", species_name)],
                      getNonFinal<Field3D>(section["energy_source"]),
                      {{"time_dimension", "t"},
                       {"units", "W / m^3"},
@@ -753,7 +581,7 @@ void SheathBoundarySimple::outputVars(Options& state) {
                       {"source", "sheath_boundary_simple"}});
 
       if (species_name != "e") {
-        set_with_attrs(state[{"S" + species_name + "_sheath"}],
+        set_with_attrs(state[fmt::format("S{}_sheath", species_name)],
                        getNonFinal<Field3D>(section["particle_source"]),
                        {{"time_dimension", "t"},
                         {"units", "m^-3 s^-1"},
