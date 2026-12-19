@@ -23,10 +23,6 @@ Nnorm = 1e19  # Reference density [m^-3]
 Bnorm = 1   # Reference magnetic field [T]
 Tnorm = 50   # Reference temperature [eV]
 
-[recycling]
-species = h+
-
-
 ################################################################
 # Ions
 
@@ -36,18 +32,17 @@ type = evolve_density, evolve_momentum, evolve_pressure
 AA = 1
 charge = 1
 thermal_conduction = true
-dissipative = false
+dissipative = true
 
 recycle_as = h
 target_recycle = true
-target_recycle_multiplier = 1  # Recycling fraction
+target_recycle_multiplier = 0.9
 
 [Nh+]
 function = 1.0
 bndry_all = neumann
 
-flux = 1e22
-source = flux * gauss(y - pi, 0.25)
+source = 0.0
 
 [NVh+]
 function = 0.0
@@ -57,10 +52,7 @@ bndry_all = neumann
 function = 1.0
 bndry_all = neumann
 
-heating = 1e5
-T_source = heating / (`Nh+`:flux * 1.602e-19 * 1.5)
-source =  `Nh+`:source * T_source * 1.602176634e-19
-
+source = 0.0
 
 [e]
 type = quasineutral, zero_current, evolve_pressure
@@ -68,13 +60,17 @@ type = quasineutral, zero_current, evolve_pressure
 AA = 1.0 / 1836.0
 charge = -1
 thermal_conduction = true
-dissipative = false
+dissipative = true
 
 [Pe]
 function = 1.0
 bndry_all = neumann
 
 source = `Ph+`:source
+
+[recycling]
+
+species = h+
 
 [h]
 type = neutral_mixed
@@ -84,12 +80,20 @@ AA = 1.0
 neutral_lmax = 0.02
 flux_limit = -1.0
 
-evolve_momentum = false
+evolve_momentum = true
+
 
 [Nh]
-function = 1e-3
-bndry_par = parallel_neumann_o1
+function = 1e-4
+bndry_all = neumann
+bndry_par_all = parallel_neumann_o1
+
+[NVh]
+function = 1e-4
+bndry_all = neumann
+bndry_par_all = parallel_neumann_o1
 
 [Ph]
-function = 1e-3
-bndry_par = parallel_neumann_o1
+function = 1e-4
+bndry_all = neumann
+bndry_par_all = parallel_neumann_o1
