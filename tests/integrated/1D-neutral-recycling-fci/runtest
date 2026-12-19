@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+
+# Python script to run and analyse MMS test
+
+import sys
+
+import numpy as np
+from boutdata.collect import collect
+from boututils.run_wrapper import launch_safe, shell
+
+gridpath = "../../../grids/slab_with_BC/"
+
+
+def gridname(ny):
+    return gridpath + "MMS_straight_slab_8_128_4_True.fci.grid.nc"
+
+
+nout = 10
+timestep = 1e2 / nout
+
+nproc = 1
+
+
+args = f"nout={nout} timestep={timestep}"
+
+print("Running with " + args)
+
+# Delete old data
+shell("rm data/BOUT.dmp.*.nc")
+
+# Command to run
+cmd = "../../../hermes-3 " + args
+# Launch using MPI
+_, out = launch_safe(cmd, nproc=nproc, pipe=True)
+
+
+success = True
+
+
+n_i = np.sum(collect("Nh+", tind=[0, nout], path="data", info=False), axis=(0, 1, 2))
+
+if success:
+    print(" => Test passed")
+    sys.exit(0)
+else:
+    print(" => Test failed")
+    sys.exit(1)
