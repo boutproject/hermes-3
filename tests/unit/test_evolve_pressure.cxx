@@ -171,10 +171,9 @@ TEST_F(PressureDiagnosticTest, NumericalViscousHeatingUsesHermesLimiter) {
   Field3D rhs_on;
   for (const bool heating : {false, true}) {
     FakeSolver solver;
-    Options options{{"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
-                    {"i",
-                     {{"thermal_conduction", false},
-                      {"numerical_viscous_heating", heating}}}};
+    Options options{
+        {"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
+        {"i", {{"thermal_conduction", false}, {"numerical_viscous_heating", heating}}}};
     EvolvePressure component("i", options, &solver);
     component.finally(state);
     (heating ? rhs_on : rhs_off) = solver.getTimeDerivs()["Pi"].as<Field3D>();
@@ -185,10 +184,9 @@ TEST_F(PressureDiagnosticTest, NumericalViscousHeatingUsesHermesLimiter) {
   // same limiter as the momentum equation
   const Field3D Nlim = softFloor(density, 1e-7);
   Field3D flow_ylow;
-  const Field3D expected =
-      (2. / 3) * AA
-      * FV::Div_par_fvv_heating<hermes::Limiter>(Nlim, velocity, fastest_wave, flow_ylow,
-                                                 false);
+  const Field3D expected = (2. / 3) * AA
+                           * FV::Div_par_fvv_heating<hermes::Limiter>(
+                               Nlim, velocity, fastest_wave, flow_ylow, false);
 
   ASSERT_GT(max(abs(expected), false), 1e-8); // the heating is not trivially zero
   for (const auto& i : nvh.getRegion("RGN_NOBNDRY")) {
@@ -199,9 +197,9 @@ TEST_F(PressureDiagnosticTest, NumericalViscousHeatingUsesHermesLimiter) {
     // Check the profile actually separates this limiter from MC, so the test above
     // would catch a fallback to the BOUT++ default
     Field3D flow_mc;
-    const Field3D with_mc = (2. / 3) * AA
-                            * FV::Div_par_fvv_heating<FV::MC>(Nlim, velocity,
-                                                              fastest_wave, flow_mc, false);
+    const Field3D with_mc =
+        (2. / 3) * AA
+        * FV::Div_par_fvv_heating<FV::MC>(Nlim, velocity, fastest_wave, flow_mc, false);
     EXPECT_GT(max(abs(with_mc - expected), false), 1e-8);
   }
 }
