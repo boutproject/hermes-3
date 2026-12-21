@@ -1,6 +1,8 @@
 #include "hermes_utils.hxx"
 #include "bout/mesh.hxx"
 #include <bout/constants.hxx>
+#include <bout/utils.hxx>
+#include <string>
 using bout::globals::mesh;
 
 #include "../include/neutral_boundary.hxx"
@@ -63,6 +65,81 @@ NeutralBoundary::NeutralBoundary(std::string name, Options& alloptions,
           .doc("Temperature of thermally reflected (Franck-Condon) neutrals [eV]")
           .withDefault<BoutReal>(3.0)
       / Tnorm;
+
+  // If an active Recycling component applies a neutral pump sink (1 - R_pump) * Q_inc
+  // to this neutral species on a boundary region, scale wall-reflection cooling by
+  // the unpumped fraction R_pump (pump_recycle_multiplier) so wall reflection only
+  // acts on neutrals not removed by the pump.
+  const Options& const_all = alloptions;
+  const auto has_recycling_type = [](const std::string& cname, const Options& sec) {
+    const std::string types = sec.isSet("type") ? sec["type"].as<std::string>() : cname;
+    for (const auto& t : strsplit(types, ',')) {
+      if (trim(t, " \t\r\n()") == "recycling") {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const auto inspect_recycling = [&](const Options& rec_sec) {
+    if (!rec_sec.isSet("species")) {
+      return;
+    }
+    bool rec_target = false;
+    bool rec_sol = false;
+    bool rec_pfr = false;
+    bool rec_neutral_pump = false;
+    bool matched_species = false;
+    BoutReal matched_pump_mult = 1.0;
+
+    for (const auto& sp_raw : strsplit(rec_sec["species"].as<std::string>(), ',')) {
+      const std::string from = trim(sp_raw, " \t\r\n()");
+      if (from.empty() or !const_all.isSection(from)) {
+        continue;
+      }
+      const Options& from_opt = const_all[from];
+      rec_target = from_opt.isSet("target_recycle")
+                       ? from_opt["target_recycle"].as<bool>()
+                       : false;
+      rec_sol =
+          from_opt.isSet("sol_recycle") ? from_opt["sol_recycle"].as<bool>() : false;
+      rec_pfr =
+          from_opt.isSet("pfr_recycle") ? from_opt["pfr_recycle"].as<bool>() : false;
+      rec_neutral_pump =
+          from_opt.isSet("neutral_pump") ? from_opt["neutral_pump"].as<bool>() : false;
+
+      if (from_opt.isSet("recycle_as")
+          and trim(from_opt["recycle_as"].as<std::string>(), " \t\r\n()") == name) {
+        matched_species = true;
+        matched_pump_mult = from_opt.isSet("pump_recycle_multiplier")
+                                ? from_opt["pump_recycle_multiplier"].as<BoutReal>()
+                                : 1.0;
+      }
+    }
+
+    if (matched_species and rec_neutral_pump) {
+      pump_target = rec_target;
+      pump_sol = rec_sol;
+      pump_pfr = rec_pfr;
+      pump_refl_factor = matched_pump_mult;
+    }
+  };
+
+  if (const_all.isSection("hermes") and const_all["hermes"].isSet("components")) {
+    for (const auto& comp :
+         strsplit(const_all["hermes"]["components"].as<std::string>(), ',')) {
+      const std::string cname = trim(comp, " \t\r\n()");
+      if (!cname.empty() and const_all.isSection(cname)
+          and has_recycling_type(cname, const_all[cname])) {
+        inspect_recycling(const_all[cname]);
+      }
+    }
+  }
+
+  if (pump_target or pump_sol or pump_pfr) {
+    is_pump = 0.0;
+    mesh->get(is_pump, std::string("is_pump"));
+  }
 
   substitutePermissions("name", {name});
   substitutePermissions("outputs", {"density", "temperature", "pressure"});
@@ -140,6 +217,9 @@ void NeutralBoundary::transform_impl(GuardedOptions& state) {
                            * nnsheath * tnsheath * v_th // Fast reflected energy
                      - (1 - target_fast_refl_fraction) * T_FC * nnsheath
                            * v_th; // Thermal reflected energy
+        if (pump_target and (is_pump(r.ind, mesh->ystart) > 0.5)) {
+          q *= pump_refl_factor;
+        }
 
         // Cross-sectional area in XZ plane:
         BoutReal da = (coord->J()[i] + coord->J()[im])
@@ -202,6 +282,9 @@ void NeutralBoundary::transform_impl(GuardedOptions& state) {
                            * nnsheath * tnsheath * v_th // Fast reflected energy
                      - (1 - target_fast_refl_fraction) * T_FC * nnsheath
                            * v_th; // Thermal reflected energy
+        if (pump_target and (is_pump(r.ind, mesh->yend) > 0.5)) {
+          q *= pump_refl_factor;
+        }
 
         // Cross-sectional area in XZ plane:
         BoutReal da = (coord->J()[i] + coord->J()[ip])
@@ -250,6 +333,9 @@ void NeutralBoundary::transform_impl(GuardedOptions& state) {
                              * tnsheath * v_th // Fast reflected energy
                        - (1 - sol_fast_refl_fraction) * T_FC * nnsheath
                              * v_th; // Thermal reflected energy
+          if (pump_sol and (is_pump(mesh->xend, iy) == 1.0)) {
+            q *= pump_refl_factor;
+          }
 
           // Multiply by radial cell area to get power
           // Expanded form of the calculation for clarity
@@ -309,6 +395,9 @@ void NeutralBoundary::transform_impl(GuardedOptions& state) {
                              * tnsheath * v_th // Fast reflected energy
                        - (1 - pfr_fast_refl_fraction) * T_FC * nnsheath
                              * v_th; // Thermal reflected energy
+          if (pump_pfr and (is_pump(mesh->xstart, iy) == 1.0)) {
+            q *= pump_refl_factor;
+          }
 
           // Multiply by radial cell area to get power
           // Expanded form of the calculation for clarity
