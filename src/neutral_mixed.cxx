@@ -995,12 +995,14 @@ void NeutralMixed::finally(const Options& state) {
   }
 
   // Sound speed appearing in Lax flux for advection terms
-  sound_speed = 0;
+  sound_speed = 0.0;
   if (lax_flux) {
-    if (state.isSet("fastest_wave")) {
-      sound_speed = get<Field3D>(state["fastest_wave"]);
+    sound_speed = sqrt(Tnlim * (5. / 3) / AA);
+    mesh->communicate(sound_speed);
+    if (mesh->isFci()) {
+      sound_speed.applyParallelBoundary("parallel_neumann_o1");
     } else {
-      sound_speed = sqrt(Tn * (5. / 3) / AA);
+      sound_speed.clearParallelSlices();
     }
   }
 

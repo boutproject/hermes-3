@@ -111,6 +111,7 @@ TEST_F(EvolveMomentumTest, Finally) {
                          {"species",
                           {{"i",
                             {{"AA", 1.0},
+                             {"charge", 1.0},
                              {"density", 1.0},
                              {"momentum", 0.0},
                              {"velocity", 0.0},
@@ -140,6 +141,7 @@ TEST_F(EvolveMomentumTest, ViscosityPrecon) {
                    {"species",
                     {{"i",
                       {{"AA", 1.0},
+                       {"charge", 1.0},
                        {"density", 1.0},
                        {"momentum", 0.0},
                        {"velocity", 0.0},
@@ -164,4 +166,41 @@ TEST_F(EvolveMomentumTest, ViscosityPrecon) {
   // Unsupported option
   state["scale_timederivs"] = 1.0;
   EXPECT_THROW(component.precon(state, 1.0), BoutException);
+}
+
+// Neutral species do not couple to plasma waves in their parallel fluxes, so an
+// uncharged species must ignore state["fastest_wave"] and use its own sqrt(T / AA).
+// A charged species must still use fastest_wave.
+TEST_F(EvolveMomentumTest, FastestWaveOnlyForChargedSpecies) {
+  static_cast<FakeMesh*>(mesh)->ix_separatrix = 0;
+  const Field3D density =
+      makeField<Field3D>([](const Ind3D& i) { return (i.y() == 2) ? 3.0 : 1.0; });
+  const BoutReal velocity = 0.1;
+
+  auto rhs = [&](BoutReal charge, bool set_fastest_wave) {
+    FakeSolver solver;
+    Options options{{"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
+                    {"d", {{"AA", 2.0}, {"charge", charge}}}};
+    EvolveMomentum component("d", options, &solver);
+    Options state{{"species",
+                   {{"d",
+                     {{"AA", 2.0},
+                      {"density", density},
+                      {"momentum", 2.0 * velocity * density},
+                      {"temperature", 1.0},
+                      {"velocity", velocity}}}}}};
+    if (charge != 0.0) {
+      state["species"]["d"]["charge"] = charge;
+    }
+    if (set_fastest_wave) {
+      state["fastest_wave"] = 100.0;
+    }
+    component.finally(state);
+    return copy(solver.getTimeDerivs()["NVd"].as<Field3D>());
+  };
+
+  // Uncharged: the own-species wave speed is used whether or not fastest_wave is set
+  EXPECT_TRUE(IsFieldEqual(rhs(0.0, true), rhs(0.0, false), "RGN_NOBNDRY"));
+  // Charged: fastest_wave replaces it, which changes the Lax flux at the bump
+  EXPECT_GT(max(abs(rhs(1.0, true) - rhs(1.0, false)), false), 1e-6);
 }

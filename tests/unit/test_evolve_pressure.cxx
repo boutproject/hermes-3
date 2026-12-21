@@ -104,6 +104,7 @@ TEST_F(PressureDiagnosticTest, NumericalViscousHeatingMatchesAppliedEnergy) {
                       {"species",
                        {{"e",
                          {{"AA", 1.0},
+                          {"charge", -1.0},
                           {"density", 1.0},
                           {"pressure", 1.0},
                           {"temperature", 1.0},
@@ -161,6 +162,7 @@ TEST_F(PressureDiagnosticTest, NumericalViscousHeatingUsesHermesLimiter) {
                       {"species",
                        {{"i",
                          {{"AA", AA},
+                          {"charge", 1.0},
                           {"density", density},
                           {"pressure", density},
                           {"temperature", 1.0},
@@ -171,10 +173,9 @@ TEST_F(PressureDiagnosticTest, NumericalViscousHeatingUsesHermesLimiter) {
   Field3D rhs_on;
   for (const bool heating : {false, true}) {
     FakeSolver solver;
-    Options options{{"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
-                    {"i",
-                     {{"thermal_conduction", false},
-                      {"numerical_viscous_heating", heating}}}};
+    Options options{
+        {"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
+        {"i", {{"thermal_conduction", false}, {"numerical_viscous_heating", heating}}}};
     EvolvePressure component("i", options, &solver);
     component.finally(state);
     (heating ? rhs_on : rhs_off) = solver.getTimeDerivs()["Pi"].as<Field3D>();
@@ -185,10 +186,9 @@ TEST_F(PressureDiagnosticTest, NumericalViscousHeatingUsesHermesLimiter) {
   // same limiter as the momentum equation
   const Field3D Nlim = softFloor(density, 1e-7);
   Field3D flow_ylow;
-  const Field3D expected =
-      (2. / 3) * AA
-      * FV::Div_par_fvv_heating<hermes::Limiter>(Nlim, velocity, fastest_wave, flow_ylow,
-                                                 false);
+  const Field3D expected = (2. / 3) * AA
+                           * FV::Div_par_fvv_heating<hermes::Limiter>(
+                               Nlim, velocity, fastest_wave, flow_ylow, false);
 
   ASSERT_GT(max(abs(expected), false), 1e-8); // the heating is not trivially zero
   for (const auto& i : nvh.getRegion("RGN_NOBNDRY")) {
@@ -199,9 +199,46 @@ TEST_F(PressureDiagnosticTest, NumericalViscousHeatingUsesHermesLimiter) {
     // Check the profile actually separates this limiter from MC, so the test above
     // would catch a fallback to the BOUT++ default
     Field3D flow_mc;
-    const Field3D with_mc = (2. / 3) * AA
-                            * FV::Div_par_fvv_heating<FV::MC>(Nlim, velocity,
-                                                              fastest_wave, flow_mc, false);
+    const Field3D with_mc =
+        (2. / 3) * AA
+        * FV::Div_par_fvv_heating<FV::MC>(Nlim, velocity, fastest_wave, flow_mc, false);
     EXPECT_GT(max(abs(with_mc - expected), false), 1e-8);
   }
+}
+
+// Neutral species do not couple to plasma waves in their parallel fluxes, so an
+// uncharged species must ignore state["fastest_wave"] and use its own sqrt(T / AA).
+// A charged species must still use fastest_wave.
+TEST_F(EvolvePressureTest, FastestWaveOnlyForChargedSpecies) {
+  static_cast<FakeMesh*>(mesh)->ix_separatrix = 0;
+  const Field3D pressure =
+      makeField<Field3D>([](const Ind3D& i) { return (i.y() == 2) ? 3.0 : 1.0; });
+
+  auto rhs = [&](BoutReal charge, bool set_fastest_wave) {
+    FakeSolver solver;
+    Options options{
+        {"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
+        {"d", {{"AA", 2.0}, {"charge", charge}, {"thermal_conduction", false}}}};
+    EvolvePressure component("d", options, &solver);
+    Options state{{"species",
+                   {{"d",
+                     {{"AA", 2.0},
+                      {"density", 1.0},
+                      {"pressure", pressure},
+                      {"temperature", pressure},
+                      {"velocity", 0.0}}}}}};
+    if (charge != 0.0) {
+      state["species"]["d"]["charge"] = charge;
+    }
+    if (set_fastest_wave) {
+      state["fastest_wave"] = 100.0;
+    }
+    component.finally(state);
+    return copy(solver.getTimeDerivs()["Pd"].as<Field3D>());
+  };
+
+  // Uncharged: the own-species wave speed is used whether or not fastest_wave is set
+  EXPECT_TRUE(IsFieldEqual(rhs(0.0, true), rhs(0.0, false), "RGN_NOBNDRY"));
+  // Charged: fastest_wave replaces it, which changes the Lax flux at the bump
+  EXPECT_GT(max(abs(rhs(1.0, true) - rhs(1.0, false)), false), 1e-6);
 }
