@@ -107,6 +107,7 @@ set(HERMES_SOURCES
     src/binormal_stpm.cxx
     src/recycling.cxx
     src/adas_reaction.cxx
+    src/adhoc_potential.cxx
     src/noflow_boundary.cxx
     src/neutral_parallel_diffusion.cxx
     src/neutral_boundary.cxx
@@ -125,6 +126,7 @@ set(HERMES_SOURCES
     src/transform.cxx
     src/vorticity_precon.cxx
     src/vorticity.cxx
+    include/adhoc_potential.hxx
     include/adas_reaction.hxx
     include/adas_carbon.hxx
     include/adas_neon.hxx
@@ -424,6 +426,7 @@ if(HERMES_TESTS)
   hermes_add_integrated_test(component-order CONFLICTS BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(1D-selflimiting-source)
   hermes_add_integrated_test(1D-density-fci REQUIRES BOUT_USE_METRIC_3D)
+  hermes_add_integrated_test(1D-neutrals-fci REQUIRES BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(1D-momentum-fci REQUIRES BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(1D-pressure-fci REQUIRES BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(1D-ionviscosity-fci REQUIRES BOUT_USE_METRIC_3D)
@@ -431,9 +434,12 @@ if(HERMES_TESTS)
                              BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(2D-density-anomalous-fci REQUIRES
                              BOUT_USE_METRIC_3D)
+  hermes_add_integrated_test(2D-density-ExB-fci REQUIRES BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(2D-fluid-anomalous-fci REQUIRES BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(1D-conduction-fci REQUIRES BOUT_USE_METRIC_3D)
   hermes_add_integrated_test(1D-golden-answer-fci REQUIRES BOUT_USE_METRIC_3D)
+  hermes_add_integrated_test(2D-neutrals-nomomentum-fci REQUIRES
+                             BOUT_USE_METRIC_3D)
 
   option(HERMES_UNIT_TESTS "Build the unit tests" ON)
   option(HERMES_DIVOPS_MMS_TESTS "Build the differential operator MMS tests" ON)
@@ -499,7 +505,14 @@ endif()
 
 # Compile-time options
 
-set(SLOPE_LIMITERS MC VanAlbada WENO3 MinMod Upwind Superbee)
+set(SLOPE_LIMITERS
+    MC
+    VanAlbada
+    VanAlbadaSmooth
+    WENO3
+    MinMod
+    Upwind
+    Superbee)
 set(HERMES_SLOPE_LIMITER
     MC
     CACHE STRING "Set advection slope limiter")

@@ -38,7 +38,7 @@ private:
   BoutReal charge;  ///< The charge of this species
   BoutReal AA;      ///< Atomic mass
 
-  Field3D density; ///< The density (for writing to output)
+  Field3DParallel density; ///< The density (for writing to output)
 
   ///
   /// Reads in state

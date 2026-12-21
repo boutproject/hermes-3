@@ -162,8 +162,8 @@ void EvolveMomentum::finally(const Options& state) {
 
       const Field3D phi = get<Field3D>(state["fields"]["phi"]);
 
-      ddt(NV) = -Div_n_bxGrad_f_B_XPPM(NV, phi, bndry_flux, poloidal_flows,
-                                       true); // ExB drift
+      // Momentum is signed; its poloidal reconstruction must retain both signs.
+      ddt(NV) = -Div_n_bxGrad_f_B_XPPM(NV, phi, bndry_flux, poloidal_flows, false);
 
       // Parallel electric field
       // Force density = - Z N ∇ϕ

@@ -238,6 +238,12 @@ is required then this can be changed to ``MinMod``;
 if less dissipation is required then this can be changed
 to ``Superbee``.
 
+``VanAlbada`` is differentiable and so works well with the nonlinear
+solvers and finite-difference Jacobians. An improved, experimental
+version ``VanAlbadaSmooth`` smoothly reduces to central differences
+when cell differences are very small, which can prevent significant
+performance degradation at stagnation points.
+
 The appropriate limiter is problem-dependent. ``MinMod`` can work well
 for 1D tokamak simulations with steep gradients, e.g. simulations of detachment
 transients in high power machines which are already under-dissipative

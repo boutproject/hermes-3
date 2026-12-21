@@ -59,7 +59,7 @@ private:
   BoutReal charge; ///< Species charge e.g. electron = -1
   BoutReal AA;     ///< Atomic mass e.g. proton = 1
 
-  Field3D N; ///< Species density (normalised, evolving)
+  Field3DParallel N; ///< Species density (normalised, evolving)
 
   bool bndry_flux;                 ///< Allow flows through boundaries?
   bool poloidal_flows;             ///< Include ExB flow in Y direction?
