@@ -41,6 +41,12 @@ private:
 
   Field3D target_energy_source, wall_energy_source; ///< Diagnostic for power loss
 
+  Field2D is_pump;                ///< Spatial mask of pumped wall cells
+  BoutReal pump_refl_factor{1.0}; ///< Unpumped fraction reflecting at pumped walls
+  bool pump_target{false};        ///< Active neutral pump on target boundaries?
+  bool pump_sol{false};           ///< Active neutral pump on SOL boundary?
+  bool pump_pfr{false};           ///< Active neutral pump on PFR boundary?
+
   bool diagnose; ///> Save diagnostic variables?
 
   bool lower_y; ///< Boundary condition at lower y?
