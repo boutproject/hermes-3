@@ -5,6 +5,7 @@
 #include <bout/bout_types.hxx>
 #include <bout/boutexception.hxx>
 #include <bout/constants.hxx>
+#include <bout/coordinates.hxx>
 #include <bout/difops.hxx>
 #include <bout/field2d.hxx>
 #include <bout/field3d.hxx>
@@ -16,6 +17,7 @@
 #include <bout/solver.hxx>
 #include <bout/sys/range.hxx>
 #include <bout/utils.hxx>
+#include <bout/yboundary_regions.hxx>
 #include <fmt/format.h>
 
 #include "../include/braginskii_conduction.hxx"
@@ -25,6 +27,66 @@
 #include "../include/permissions.hxx"
 
 using bout::globals::mesh;
+
+namespace {
+
+/// Conservative parallel divergence of the magnetic-flutter conductive heat flux
+/// along b0, omitting flux across physical target faces to match
+/// Div_par_K_Grad_par_mod(..., /*bndry_flux=*/false).
+Field3D centred_flutter_parallel_conduction(const Field3DParallel& flutter_flux) {
+  const auto* local_mesh = flutter_flux.getMesh();
+  const auto* coord = flutter_flux.getCoordinates();
+  const auto& area_yhigh = coord->cell_area_yhigh();
+  const auto& area_ylow = coord->cell_area_ylow();
+  const auto& volume = coord->cell_volume();
+
+  if (flutter_flux.isFci()) {
+    ASSERT1(flutter_flux.hasParallelSlices());
+    const auto& flux_up_slice = flutter_flux.yup();
+    const auto& flux_down_slice = flutter_flux.ydown();
+    Field3D result{zeroFrom(flutter_flux)};
+    const auto yboundary = coord->getYBoundary();
+
+    BOUT_FOR(i, result.getRegion("RGN_NOBNDRY")) {
+      BoutReal flux_up = 0.0;
+      if (!yboundary.contains<+1>(i)) {
+        flux_up = 0.5 * (flutter_flux[i] + flux_up_slice[i.yp()]) * area_yhigh[i];
+      }
+      BoutReal flux_down = 0.0;
+      if (!yboundary.contains<-1>(i)) {
+        flux_down = 0.5 * (flutter_flux[i] + flux_down_slice[i.ym()]) * area_ylow[i];
+      }
+      result[i] = (flux_up - flux_down) / volume[i];
+    }
+    return result;
+  }
+
+  const bool align = (flutter_flux.getDirectionY() == YDirectionType::Standard);
+  Field3D aligned_flux;
+  if (align) {
+    aligned_flux = toFieldAligned(flutter_flux, "RGN_NOX");
+  }
+  const Field3D& flux_fa = align ? aligned_flux : flutter_flux.asField3D();
+  Field3D result_fa{zeroFrom(flux_fa)};
+
+  BOUT_FOR(i, result_fa.getRegion("RGN_NOBNDRY")) {
+    BoutReal flux_up = 0.0;
+    if (local_mesh->periodicY(i.x()) || !local_mesh->lastY(i.x())
+        || (i.y() != local_mesh->yend)) {
+      flux_up = 0.5 * (flux_fa[i] + flux_fa[i.yp()]) * area_yhigh[i];
+    }
+    BoutReal flux_down = 0.0;
+    if (local_mesh->periodicY(i.x()) || !local_mesh->firstY(i.x())
+        || (i.y() != local_mesh->ystart)) {
+      flux_down = 0.5 * (flux_fa[i] + flux_fa[i.ym()]) * area_ylow[i];
+    }
+    result_fa[i] = (flux_up - flux_down) / volume[i];
+  }
+
+  return align ? fromFieldAligned(result_fa, "RGN_NOBNDRY") : result_fa;
+}
+
+} // namespace
 
 BraginskiiConduction::BraginskiiConduction(const std::string& name, Options& alloptions,
                                            Solver*)
@@ -102,6 +164,11 @@ BraginskiiConduction::BraginskiiConduction(const std::string& name, Options& all
             .doc("Can be multispecies: all collisions, or "
                  "braginskii: self collisions and ie")
             .withDefault<std::string>("multispecies");
+    all_conduction_magnetic_flutter[name] =
+        options["conduction_magnetic_flutter"]
+            .doc("Include magnetic-flutter parallel and X-Z heat conduction when "
+                 "Apar_flutter is set?")
+            .withDefault<bool>(true);
   }
 
   std::vector<std::string> coll_types;
@@ -362,6 +429,9 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
           auto i = indexAt(kappa_par, r.ind, mesh->ystart, jz);
           auto im = i.ym();
           kappa_par[im] = kappa_par[i];
+          if (mesh->ystart >= 2) {
+            kappa_par[im.ym()] = kappa_par[i];
+          }
         }
       }
       for (RangeIterator r = mesh->iterateBndryUpperY(); !r.isDone(); r++) {
@@ -369,6 +439,9 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
           auto i = indexAt(kappa_par, r.ind, mesh->yend, jz);
           auto ip = i.yp();
           kappa_par[ip] = kappa_par[i];
+          if (mesh->yend + 2 < mesh->LocalNy) {
+            kappa_par[ip.yp()] = kappa_par[i];
+          }
         }
       }
     }
@@ -388,12 +461,14 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
                                  conduction_method));
       add(species["energy_flow_ylow"], flow_ylow_conduction);
     }
-    if (state.isSection("fields") and IS_SET(state["fields:Apar_flutter"])) {
+    if (all_conduction_magnetic_flutter.at(name) and state.isSection("fields")
+        and IS_SET(state["fields:Apar_flutter"])) {
       // Magnetic flutter term. The operator splits into 4 pieces:
-      // Div(k b b.Grad(T)) = Div(k b0 b0.Grad(T)) + Div(k d0 db.Grad(T))
+      // Div(k b b.Grad(T)) = Div(k b0 b0.Grad(T)) + Div(k b0 db.Grad(T))
       //                    + Div(k db b0.Grad(T)) + Div(k db db.Grad(T))
       // The first term is already calculated above.
-      // Here we add the terms containing db
+      // Here we add the terms containing db, omitting parallel flux through
+      // physical target faces because sheath heat flux is removed separately.
       const Field3D Apar_flutter = get<Field3D>(state["fields"]["Apar_flutter"]);
       Field3D db_dot_T = bracket(T, Apar_flutter, BRACKET_ARAKAWA);
       Field3D b0_dot_T = Grad_par(T);
@@ -401,7 +476,7 @@ void BraginskiiConduction::transform_impl(GuardedOptions& state) {
       db_dot_T.applyBoundary("neumann");
       b0_dot_T.applyBoundary("neumann");
       add(species["energy_source"],
-          Div_par(kappa_par * db_dot_T)
+          centred_flutter_parallel_conduction(kappa_par * db_dot_T)
               - Div_n_g_bxGrad_f_B_XZ(kappa_par, db_dot_T + b0_dot_T, Apar_flutter));
     }
   }

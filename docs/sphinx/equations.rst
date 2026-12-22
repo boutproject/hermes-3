@@ -344,6 +344,15 @@ With `diagnose = true`, the conductivity before the limiters is saved as
 limiter allows as `kappa_par_<species>_fluxlim_max` and
 `kappa_par_<species>_timelim_max` (NaN where the timescale limiter is off).
 
+When electromagnetic magnetic flutter is active (``Apar_flutter`` is set; see
+:ref:`sec-electromagnetic`), ``braginskii_conduction`` also includes the
+perturbed-field parallel and perpendicular (:math:`x`--:math:`z`) conductive heat
+fluxes. Consistent with equilibrium parallel conduction, parallel flutter conduction
+omits flux across physical target boundaries because target heat transmission is
+supplied separately by the sheath boundary component. For diagnostic studies, the
+flutter conduction terms can be disabled per species by setting
+``conduction_magnetic_flutter = false`` (default ``true``).
+
 .. doxygenstruct:: BraginskiiConduction
    :members:
 
