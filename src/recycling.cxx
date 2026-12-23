@@ -439,7 +439,9 @@ void Recycling::transform_impl(GuardedOptions& state) {
                  or (channel.pfr_fast_recycle_fraction > 0)) {
         throw BoutException("SOL/PFR fast recycle enabled but no cell edge heat flow "
                             "available, check your wall BC choice");
-      };
+      } else {
+        energy_flow_xlow = 0.0;
+      }
 
       if (species_from.isSet("particle_flow_xlow")) {
         particle_flow_xlow = get<Field3D>(species_from["particle_flow_xlow"]);
@@ -447,7 +449,9 @@ void Recycling::transform_impl(GuardedOptions& state) {
                  or (channel.pfr_fast_recycle_fraction > 0)) {
         throw BoutException("SOL/PFR fast recycle enabled but no cell edge particle flow "
                             "available, check your wall BC choice");
-      };
+      } else {
+        particle_flow_xlow = 0.0;
+      }
     }
 
     // Recycling at the SOL edge (2D/3D only)
