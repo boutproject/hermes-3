@@ -187,7 +187,7 @@ BOUT++'s ``CoupledXY`` interface assembles and solves these equations together.
 The matrix can be reused for ``precondition_n0_reuse_steps`` further steps (default 10).
 This solver requires PETSc and does not work with 3D metric coefficients.
 
-The backend uses PETSc defaults, or can be modified using a `[vorticity:no_solver:petsc]`
+The backend uses PETSc defaults, or can be modified using a `[vorticity:n0_solver:petsc]`
 section in the input file.
 
 Configuring SNES
