@@ -115,10 +115,19 @@ void MC(Stencil1D& n) {
  *
  * poloidal   - If true, includes X-Y flows
  * positive   - If true, limit advected quantity (n_in) to be positive
+ * flow_xlow, flow_ylow - If not null, set to the area-integrated flows through
+ *                        the lower X and Y cell faces (see header)
  */
 Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flux,
-                              bool poloidal, bool positive) {
+                              bool poloidal, bool positive, Field3D* flow_xlow,
+                              Field3D* flow_ylow) {
   Field3D result{0.0};
+
+  const bool save_flows = (flow_xlow != nullptr) and (flow_ylow != nullptr);
+  if (save_flows) {
+    *flow_xlow = zeroFrom(n);
+    *flow_ylow = zeroFrom(n);
+  }
 
   Coordinates* coord = mesh->getCoordinates();
 
@@ -140,6 +149,10 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
   // Fci
 
   if (n.isFci()) {
+    if (save_flows) {
+      throw BoutException(
+          "Div_n_bxGrad_f_B_XPPM: saving ExB fluxes is not implemented for FCI");
+    }
 
     const auto& cellvolume = coord->cell_volume();
 
@@ -329,6 +342,9 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
             result(i, j, k) += flux / (coord->dx(i, j, k) * coord->J(i, j, k));
             result(i + 1, j, k) -=
                 flux / (coord->dx(i + 1, j, k) * coord->J(i + 1, j, k));
+            if (save_flows) {
+              (*flow_xlow)(i + 1, j, k) += flux * coord->dy(i, j, k) * coord->dz(i, j, k);
+            }
           }
         } else {
           // Not at a boundary
@@ -338,6 +354,9 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
             result(i, j, k) += flux / (coord->dx(i, j, k) * coord->J(i, j, k));
             result(i + 1, j, k) -=
                 flux / (coord->dx(i + 1, j, k) * coord->J(i + 1, j, k));
+            if (save_flows) {
+              (*flow_xlow)(i + 1, j, k) += flux * coord->dy(i, j, k) * coord->dz(i, j, k);
+            }
 
             // if(i==mesh->xend)
             //  output.write("Setting flux (%d,%d) : %e\n",
@@ -364,6 +383,9 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
             result(i, j, k) -= flux / (coord->dx(i, j, k) * coord->J(i, j, k));
             result(i - 1, j, k) +=
                 flux / (coord->dx(i - 1, j, k) * coord->J(i - 1, j, k));
+            if (save_flows) {
+              (*flow_xlow)(i, j, k) += flux * coord->dy(i, j, k) * coord->dz(i, j, k);
+            }
           }
         } else {
           // Not at a boundary
@@ -373,6 +395,9 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
             result(i, j, k) -= flux / (coord->dx(i, j, k) * coord->J(i, j, k));
             result(i - 1, j, k) +=
                 flux / (coord->dx(i - 1, j, k) * coord->J(i - 1, j, k));
+            if (save_flows) {
+              (*flow_xlow)(i, j, k) += flux * coord->dy(i, j, k) * coord->dz(i, j, k);
+            }
           }
         }
 
@@ -400,6 +425,11 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
     }
   }
   FV::communicateFluxes(result);
+  if (save_flows) {
+    // Flows through the last cell face, calculated on the processor to the left,
+    // are added to the first cell face of the processor to the right
+    FV::communicateFluxes(*flow_xlow);
+  }
 
   //////////////////////////////////////////
   // X-Y advection.
@@ -475,6 +505,14 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
 
           result(i, j, k) += flux / (coord->dx(i, j, k) * coord->J(i, j, k));
           result(i + 1, j, k) -= flux / (coord->dx(i + 1, j, k) * coord->J(i + 1, j, k));
+
+          // Faces shared between processors are calculated on both, so only
+          // record faces owned by this processor (or the outer X boundary).
+          if (save_flows and (j >= mesh->ystart) and (j <= mesh->yend)
+              and ((i < mesh->xend) or mesh->lastX())) {
+            const int ic = (i < mesh->xstart) ? i + 1 : i;
+            (*flow_xlow)(i + 1, j, k) += flux * coord->dy(ic, j, k) * coord->dz(ic, j, k);
+          }
         }
       }
     }
@@ -492,6 +530,10 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
     Field3D n_fa = toFieldAligned(n);
 
     Field3D yresult{zeroFrom(n_fa)};
+    Field3D flow_ylow_fa;
+    if (save_flows) {
+      flow_ylow_fa = zeroFrom(n_fa);
+    }
 
     for (int i = mesh->xstart; i <= mesh->xend; i++) {
       int ys = mesh->ystart - 1;
@@ -555,10 +597,21 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
 
           yresult(i, j, k) += flux / (coord->dy(i, j, k) * coord->J(i, j, k));
           yresult(i, j + 1, k) -= flux / (coord->dy(i, j + 1, k) * coord->J(i, j + 1, k));
+
+          // Faces shared between processors are calculated on both, so only
+          // record faces owned by this processor (or the upper Y boundary).
+          if (save_flows
+              and ((j < mesh->yend) or (mesh->lastY(i) and !mesh->periodicY(i)))) {
+            const int jc = (j < mesh->ystart) ? j + 1 : j;
+            flow_ylow_fa(i, j + 1, k) += flux * coord->dx(i, jc, k) * coord->dz(i, jc, k);
+          }
         }
       }
     }
     result += fromFieldAligned(yresult);
+    if (save_flows) {
+      *flow_ylow = fromFieldAligned(flow_ylow_fa);
+    }
   }
 
   return result;

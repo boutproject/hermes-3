@@ -51,7 +51,8 @@
 Field3D Div_par_diffusion_index(const Field3D& f, bool bndry_flux = true);
 
 Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flux = true,
-                              bool poloidal = false, bool positive = false);
+                              bool poloidal = false, bool positive = false,
+                              Field3D* flow_xlow = nullptr, Field3D* flow_ylow = nullptr);
 
 /// This version has an extra coefficient 'g' that is linearly interpolated
 /// onto cell faces
