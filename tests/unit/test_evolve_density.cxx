@@ -127,7 +127,8 @@ TEST_F(EvolveDensityExbTest, OutputExbFlows) {
 
   Options options{
       {"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
-      {"i", {{"AA", 2.0}, {"charge", 1.0}, {"diagnose", true}, {"poloidal_flows", false}}}};
+      {"i",
+       {{"AA", 2.0}, {"charge", 1.0}, {"diagnose", true}, {"poloidal_flows", false}}}};
   EvolveDensity component("i", options, &solver);
 
   Field3D N, phi;
@@ -151,7 +152,8 @@ TEST_F(EvolveDensityExbTest, OutputExbFlows) {
   Field3D exb_xlow, exb_ylow;
   Div_n_bxGrad_f_B_XPPM(N, phi, true, false, true, &exb_xlow, &exb_ylow);
 
-  EXPECT_TRUE(IsFieldEqual(get<Field3D>(outputs["pfi_exb_xlow"]), exb_xlow, "RGN_NOBNDRY"));
+  EXPECT_TRUE(
+      IsFieldEqual(get<Field3D>(outputs["pfi_exb_xlow"]), exb_xlow, "RGN_NOBNDRY"));
   EXPECT_TRUE(IsFieldEqual(get<Field3D>(outputs["pfi_tot_xlow"]), Field3D{exb_xlow - 0.1},
                            "RGN_NOBNDRY"));
 }
