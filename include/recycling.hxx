@@ -47,6 +47,9 @@ private:
     /// born at rest and the density source adds no momentum, so without this the neutral
     /// kinetic energy they dilute is lost from the total energy
     bool dilution_heating{false};
+    /// Also recycle the poloidal ExB flux of `from` through the target faces
+    /// (evolve_density removes it when bndry_flux and poloidal_flows are true)
+    bool target_recycle_exb{false};
 
     // Recycling particle and energy sources for the different sources of recycling
     // These sources are per-channel and added to the `to` species
@@ -63,6 +66,9 @@ private:
     /// processing treats as energy brought in from the wall. Output as
     /// E<to>_target_recycle_ke
     Field3D target_recycle_ke_source = 0.0;
+    /// Part of target_recycle_density_source / energy_source from the ExB target flux
+    Field3D target_recycle_exb_density_source = 0.0;
+    Field3D target_recycle_exb_energy_source = 0.0;
     /// Dilution heating at the sol + pfr walls. Output as E<to>_wall_recycle_ke
     Field3D wall_recycle_ke_source = 0.0;
     /// Recycling density source for pump recycling

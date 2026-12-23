@@ -109,6 +109,57 @@ void MC(Stencil1D& n) {
   n.R = n.c + 0.5 * slope;
 }
 
+namespace {
+/// Poloidal ExB flux of n through the Y face between (i,j) and (i,j+1), field aligned.
+/// Used by Div_n_bxGrad_f_B_XPPM and by ExB_target_fluxes, so that recycling sees
+/// exactly the flux that the density equation removes at a target.
+/// dfdx is DDX(f), communicated, Neumann boundaries, field aligned.
+/// lower_target / upper_target: this face is a non-periodic Y boundary, where only
+/// outflow is allowed.
+BoutReal exb_yface_flux(Coordinates* coord, const Field3D& n_fa, const Field3D& dfdx,
+                        int i, int j, int k, bool positive, bool lower_target,
+                        bool upper_target) {
+  // Average dfdx to upper Y boundary
+  BoutReal f_U =
+      0.5
+      * ((coord->g11(i, j + 1, k) * coord->g23(i, j + 1, k)
+          / SQ(coord->Bxy()(i, j + 1, k)))
+             * dfdx(i, j + 1, k)
+         + (coord->g11(i, j, k) * coord->g23(i, j, k) / SQ(coord->Bxy()(i, j, k)))
+               * dfdx(i, j, k));
+
+  BoutReal Vy = -0.5 * (coord->J(i, j + 1, k) + coord->J(i, j, k)) * f_U;
+
+  if (lower_target) {
+    // Lower y boundary. Allow flows out of the domain only
+    Vy = std::min(Vy, 0.0);
+  }
+  if (upper_target) {
+    // Upper y boundary
+    Vy = std::max(Vy, 0.0);
+  }
+
+  // Fromm method
+  BoutReal flux = Vy;
+  if (Vy > 0) {
+    // Right boundary of cell (i,j,k)
+    BoutReal nval = n_fa(i, j, k) + 0.25 * (n_fa(i, j + 1, k) - n_fa(i, j - 1, k));
+    if (positive && (nval < 0.0)) {
+      nval = 0.0;
+    }
+    flux *= nval;
+  } else {
+    // Left boundary of cell (i,j+1,k)
+    BoutReal nval = n_fa(i, j + 1, k) - 0.25 * (n_fa(i, j + 2, k) - n_fa(i, j, k));
+    if (positive && (nval < 0.0)) {
+      nval = 0.0;
+    }
+    flux *= nval;
+  }
+  return flux;
+}
+} // namespace
+
 /* ***USED***
  *  Div (n * b x Grad(f)/B)
  *
@@ -384,46 +435,13 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
       for (int j = ys; j <= ye; j++) {
         for (int k = 0; k < mesh->LocalNz; k++) {
           // Y flow
+          const bool lower_target =
+              mesh->firstY(i) && !mesh->periodicY(i) && (j == mesh->ystart - 1);
+          const bool upper_target =
+              mesh->lastY(i) && !mesh->periodicY(i) && (j == mesh->yend);
 
-          // Average dfdx to upper Y boundary
-          BoutReal f_U =
-              0.5
-              * ((coord->g11(i, j + 1, k) * coord->g23(i, j + 1, k)
-                  / SQ(coord->Bxy()(i, j + 1, k)))
-                     * dfdx(i, j + 1, k)
-                 + (coord->g11(i, j, k) * coord->g23(i, j, k) / SQ(coord->Bxy()(i, j, k)))
-                       * dfdx(i, j, k));
-
-          BoutReal Vy = -0.5 * (coord->J(i, j + 1, k) + coord->J(i, j, k)) * f_U;
-
-          if (mesh->firstY(i) && !mesh->periodicY(i) && (j == mesh->ystart - 1)) {
-            // Lower y boundary. Allow flows out of the domain only
-            Vy = std::min(Vy, 0.0);
-          }
-          if (mesh->lastY(i) && !mesh->periodicY(i) && (j == mesh->yend)) {
-            // Upper y boundary
-            Vy = std::max(Vy, 0.0);
-          }
-
-          // Fromm method
-          BoutReal flux = Vy;
-          if (Vy > 0) {
-            // Right boundary of cell (i,j,k)
-            BoutReal nval =
-                n_fa(i, j, k) + 0.25 * (n_fa(i, j + 1, k) - n_fa(i, j - 1, k));
-            if (positive && (nval < 0.0)) {
-              nval = 0.0;
-            }
-            flux *= nval;
-          } else {
-            // Left boundary of cell (i,j+1,k)
-            BoutReal nval =
-                n_fa(i, j + 1, k) - 0.25 * (n_fa(i, j + 2, k) - n_fa(i, j, k));
-            if (positive && (nval < 0.0)) {
-              nval = 0.0;
-            }
-            flux *= nval;
-          }
+          const BoutReal flux = exb_yface_flux(coord, n_fa, dfdx, i, j, k, positive,
+                                               lower_target, upper_target);
 
           yresult(i, j, k) += flux / (coord->dy(i, j, k) * coord->J(i, j, k));
           yresult(i, j + 1, k) -= flux / (coord->dy(i, j + 1, k) * coord->J(i, j + 1, k));
@@ -434,6 +452,41 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
   }
 
   return result;
+}
+
+std::pair<Field3D, Field3D> ExB_target_fluxes(const Field3D& n, const Field3D& f,
+                                              bool positive) {
+  Coordinates* coord = mesh->getCoordinates();
+
+  // Same preparation as the Y flux in Div_n_bxGrad_f_B_XPPM
+  Field3D dfdx = DDX(f);
+  mesh->communicate(dfdx);
+  dfdx.applyBoundary("neumann");
+  dfdx = toFieldAligned(dfdx);
+  const Field3D n_fa = toFieldAligned(n);
+
+  Field3D lower{zeroFrom(n_fa)};
+  Field3D upper{zeroFrom(n_fa)};
+
+  // Same X range and target test as Div_n_bxGrad_f_B_XPPM
+  for (int i = mesh->xstart; i <= mesh->xend; i++) {
+    if (mesh->periodicY(i)) {
+      continue;
+    }
+    for (int k = 0; k < mesh->LocalNz; k++) {
+      if (mesh->firstY(i)) {
+        // Outflow has Vy <= 0, so flux <= 0: store the outward flux as positive
+        lower(i, mesh->ystart, k) = -exb_yface_flux(coord, n_fa, dfdx, i,
+                                                    mesh->ystart - 1, k, positive,
+                                                    true, false);
+      }
+      if (mesh->lastY(i)) {
+        upper(i, mesh->yend, k) = exb_yface_flux(coord, n_fa, dfdx, i, mesh->yend, k,
+                                                 positive, false, true);
+      }
+    }
+  }
+  return {fromFieldAligned(lower), fromFieldAligned(upper)};
 }
 
 Field3D Div_Perp_Lap_FV_Index(const Field3D& as, const Field3D& fs) {
