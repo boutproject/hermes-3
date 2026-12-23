@@ -43,6 +43,11 @@ private:
         pfr_fast_recycle_energy_factor; ///< Fraction of energy retained by fast recycled
                                         ///< neutrals
 
+    /// ExB settings of the recycled species, used to reproduce the ExB
+    /// boundary flows calculated in evolve_density
+    bool exb_bndry_flux{true};     ///< Allow ExB flows through boundaries?
+    bool exb_poloidal_flows{true}; ///< Include poloidal ExB flows?
+
     // Recycling particle and energy sources for the different sources of recycling
     // These sources are per-channel and added to the `to` species
     /// Recycling density source for target recycling

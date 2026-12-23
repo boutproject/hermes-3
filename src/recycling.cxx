@@ -1,5 +1,6 @@
 
 #include "../include/recycling.hxx"
+#include "../include/div_ops.hxx"
 #include "../include/hermes_utils.hxx" // For indexAt
 
 #include <bout/constants.hxx>
@@ -152,13 +153,19 @@ Recycling::Recycling(std::string name, Options& alloptions, Solver*)
       throw BoutException("All recycle multipliers must be betweeen 0 and 1");
     }
 
+    // Must match the settings used for ExB advection in evolve_density
+    const bool exb_bndry_flux = from_options["bndry_flux"].withDefault<bool>(true);
+    const bool exb_poloidal_flows =
+        from_options["poloidal_flows"].withDefault<bool>(true);
+
     // Populate recycling channel vector
     channels.push_back({from, to, target_recycle_multiplier, sol_recycle_multiplier,
                         pfr_recycle_multiplier, pump_recycle_multiplier,
                         target_recycle_energy, sol_recycle_energy, pfr_recycle_energy,
                         target_fast_recycle_fraction, pfr_fast_recycle_fraction,
                         sol_fast_recycle_fraction, target_fast_recycle_energy_factor,
-                        sol_fast_recycle_energy_factor, pfr_fast_recycle_energy_factor});
+                        sol_fast_recycle_energy_factor, pfr_fast_recycle_energy_factor,
+                        exb_bndry_flux, exb_poloidal_flows});
     // FIXME: These are global settings, but are being overwritten by each particular
     // recycling channel
 
@@ -184,6 +191,11 @@ Recycling::Recycling(std::string name, Options& alloptions, Solver*)
     setPermissions(readIfSet("species:{from}:energy_flow_xlow"));
     setPermissions(readIfSet("species:{from}:particle_flow_xlow"));
   }
+  if (target_recycle or sol_recycle or pfr_recycle) {
+    // Needed to calculate ExB flows through the boundaries
+    setPermissions(readIfSet("fields:phi"));
+    setPermissions(readIfSet("species:{from}:charge"));
+  }
   substitutePermissions("to",
                         std::vector<std::string>(to_species.begin(), to_species.end()));
   substitutePermissions(
@@ -202,12 +214,31 @@ void Recycling::transform_impl(GuardedOptions& state) {
   const auto& dx = coord->dx();
   const auto& dz = coord->dz();
 
+  // Electrostatic potential, if set, drives ExB flows through the boundaries
+  const bool has_phi = (target_recycle or sol_recycle or pfr_recycle)
+                       and state.isSection("fields") and IS_SET(state["fields"]["phi"]);
+  const Field3D phi = has_phi ? GET_VALUE(Field3D, state["fields"]["phi"]) : Field3D{};
+
   for (auto& channel : channels) {
     const GuardedOptions species_from = state["species"][channel.from];
 
     const Field3D N = get<Field3D>(species_from["density"]);
     const Field3D V = get<Field3D>(species_from["velocity"]);    // Parallel flow velocity
     const Field3D T = get<Field3D>(species_from["temperature"]); // Ion temperature
+
+    // ExB particle flows through cell faces (note duplication of calculation in 
+    // evolve_density - need to do this here as evolve_density computes fluxes after
+    // recycling)
+    const bool charged =
+        IS_SET(species_from["charge"])
+        and (std::abs(GET_VALUE(BoutReal, species_from["charge"])) > 1e-5);
+    const bool has_exb_flows = has_phi and charged and channel.exb_bndry_flux
+                               and !N.isFci(); // ExB flows not implemented for FCI
+    Field3D exb_flow_xlow, exb_flow_ylow;
+    if (has_exb_flows) {
+      Div_n_bxGrad_f_B_XPPM(N, phi, channel.exb_bndry_flux, channel.exb_poloidal_flows,
+                            true, &exb_flow_xlow, &exb_flow_ylow);
+    }
 
     GuardedOptions species_to = state["species"][channel.to];
     const Field3D Nn = get<Field3D>(species_to["density"]);
@@ -255,8 +286,17 @@ void Recycling::transform_impl(GuardedOptions& state) {
           BoutReal flux = -0.5 * (N[i] + N[ig]) * 0.5 * (V[i] + V[ig]);
           flux = std::max(flux, 0.0);
 
+          // Same face area as used in the continuity equation
           const BoutReal daparsheath = coord->cell_area_ylow()[i];
           BoutReal volume = J[i] * dx[i] * dy[i] * dz[i];
+
+          // Particle flow out of the domain [s^-1]
+          BoutReal target_particle_outflow = flux * daparsheath;
+          if (has_exb_flows) {
+            // Add ExB flow, positive in +Y, so negative out of lower boundary
+            target_particle_outflow =
+                std::max(target_particle_outflow - exb_flow_ylow[i], 0.0);
+          }
 
           // If cell is a pump, overwrite multiplier with pump multiplier
           BoutReal multiplier = channel.target_multiplier;
@@ -265,7 +305,7 @@ void Recycling::transform_impl(GuardedOptions& state) {
           }
 
           // Flow of recycled neutrals into domain [s-1]
-          BoutReal recycle_particle_flow = multiplier * flux * daparsheath;
+          BoutReal recycle_particle_flow = multiplier * target_particle_outflow;
 
           // Reproduce sheath advected energy flux from evolve_pressure
           BoutReal nisheath = (N[i] + N[ig]) * 0.5;
@@ -347,8 +387,18 @@ void Recycling::transform_impl(GuardedOptions& state) {
           BoutReal flux = 0.5 * (N[i] + N[ig]) * 0.5 * (V[i] + V[ig]);
           flux = std::max(flux, 0.0);
 
+          // Same face area as used in the continuity equation
           const BoutReal daparsheath = coord->cell_area_yhigh()[i];
+
           BoutReal volume = J[i] * dx[i] * dy[i] * dz[i];
+
+          // Particle flow out of the domain [s^-1]
+          BoutReal target_particle_outflow = flux * daparsheath;
+          if (has_exb_flows) {
+            // Add ExB flow through the upper boundary, stored at ylow of the guard cell
+            target_particle_outflow =
+                std::max(target_particle_outflow + exb_flow_ylow[ig], 0.0);
+          }
 
           // If cell is a pump, overwrite multiplier with pump multiplier
           BoutReal multiplier = channel.target_multiplier;
@@ -357,7 +407,7 @@ void Recycling::transform_impl(GuardedOptions& state) {
           }
 
           // Flow of recycled neutrals into domain [s-1]
-          BoutReal recycle_particle_flow = multiplier * flux * daparsheath;
+          BoutReal recycle_particle_flow = multiplier * target_particle_outflow;
 
           // Reproduce sheath advected energy flux from evolve_pressure
           BoutReal nisheath = (N[i] + N[ig]) * 0.5;
@@ -440,7 +490,7 @@ void Recycling::transform_impl(GuardedOptions& state) {
         throw BoutException("SOL/PFR fast recycle enabled but no cell edge heat flow "
                             "available, check your wall BC choice");
       } else {
-        energy_flow_xlow = 0.0;
+        energy_flow_xlow = zeroFrom(N);
       }
 
       if (species_from.isSet("particle_flow_xlow")) {
@@ -450,7 +500,13 @@ void Recycling::transform_impl(GuardedOptions& state) {
         throw BoutException("SOL/PFR fast recycle enabled but no cell edge particle flow "
                             "available, check your wall BC choice");
       } else {
-        particle_flow_xlow = 0.0;
+        particle_flow_xlow = zeroFrom(N);
+      }
+
+      if (has_exb_flows) {
+        // Total radial particle flow, including ExB. Recycling only
+        // applies where the net flow is out of the domain.
+        particle_flow_xlow = particle_flow_xlow + exb_flow_xlow;
       }
     }
 
