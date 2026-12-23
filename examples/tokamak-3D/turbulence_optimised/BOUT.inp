@@ -29,16 +29,16 @@ rtol = 1e-5                        # don't touch
 
 [hermes]
 components = (e, d+, sound_speed, vorticity,
-              sheath_boundary, 
-              braginskii_collisions, 
+              sheath_boundary,
+              braginskii_collisions,
               braginskii_friction,
-              braginskii_heat_exchange, 
-              braginskii_thermal_force, 
-              diamagnetic_drift, 
+              braginskii_heat_exchange,
+              braginskii_thermal_force,
+              diamagnetic_drift,
               classical_diffusion,
-              braginskii_ion_viscosity, 
-              braginskii_electron_viscosity, 
-              polarisation_drift, 
+              braginskii_ion_viscosity,
+              braginskii_electron_viscosity,
+              polarisation_drift,
               braginskii_conduction
               )
 
@@ -89,7 +89,7 @@ phi_boundary_relax = true
 phi_boundary_timescale = 1e-6
 
 precondition_n0 = true                  # Enable preconditioner for the n=0 part of the vorticity + parallel electron momentum block
-precondition_n0_reuse_steps = 10        # Adjust the number of internal solver steps for which the vorticity preconditioner is reused 
+precondition_n0_reuse_steps = 10        # Adjust the number of internal solver steps for which the vorticity preconditioner is reused
 
 [sheath_boundary]
 bohm_smoothing = 0.005                  # Increases sheath fluxes by at most 0.25%
