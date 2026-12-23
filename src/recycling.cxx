@@ -1,5 +1,6 @@
 
 #include "../include/recycling.hxx"
+#include "../include/div_ops.hxx"      // For ExB_target_fluxes
 #include "../include/hermes_utils.hxx" // For indexAt
 
 #include <bout/constants.hxx>
@@ -159,6 +160,29 @@ Recycling::Recycling(std::string name, Options& alloptions, Solver*)
                         target_fast_recycle_fraction, pfr_fast_recycle_fraction,
                         sol_fast_recycle_fraction, target_fast_recycle_energy_factor,
                         sol_fast_recycle_energy_factor, pfr_fast_recycle_energy_factor});
+    channels.back().dilution_heating =
+        from_options["recycle_dilution_heating"]
+            .doc("Add the neutral kinetic energy the recycled atoms dilute, 1/2 m V^2 per "
+                 "atom, to the energy source of the recycled species?")
+            .withDefault<bool>(false);
+
+    channels.back().target_recycle_exb =
+        from_options["target_recycle_exb"]
+            .doc("Also recycle the poloidal ExB flux through the target faces, with the "
+                 "same multiplier, energy and fast fraction as the sheath flux?")
+            .withDefault<bool>(false);
+    if (channels.back().target_recycle_exb) {
+      // The ExB target flux only leaves the domain if evolve_density has both of these
+      // on (same options and defaults as evolve_density/evolve_pressure). Otherwise
+      // recycling it would create particles.
+      const bool bndry_flux = from_options["bndry_flux"].withDefault<bool>(true);
+      const bool poloidal_flows = from_options["poloidal_flows"].withDefault<bool>(true);
+      if (!bndry_flux or !poloidal_flows) {
+        throw BoutException("{:s}:target_recycle_exb needs {:s}:bndry_flux and "
+                            "{:s}:poloidal_flows to be true",
+                            from, from, from);
+      }
+    }
     // FIXME: These are global settings, but are being overwritten by each particular
     // recycling channel
 
@@ -180,6 +204,21 @@ Recycling::Recycling(std::string name, Options& alloptions, Solver*)
                        .withDefault<bool>(false);
   }
 
+  for (const auto& channel : channels) {
+    if (channel.dilution_heating) {
+      setPermissions(readIfSet("species:{to}:velocity", Regions::Interior));
+      break;
+    }
+  }
+  for (const auto& channel : channels) {
+    if (channel.target_recycle_exb) {
+      // ExB target flux needs phi, and P for the fast-recycled energy
+      setPermissions(readIfSet("fields:phi"));
+      setPermissions(readOnly("species:{from}:charge"));
+      setPermissions(readOnly("species:{from}:pressure"));
+      break;
+    }
+  }
   if (sol_recycle or pfr_recycle) {
     setPermissions(readIfSet("species:{from}:energy_flow_xlow"));
     setPermissions(readIfSet("species:{from}:particle_flow_xlow"));
@@ -231,6 +270,20 @@ void Recycling::transform_impl(GuardedOptions& state) {
 
     channel.pump_density_source = 0;
     channel.pump_energy_source = 0;
+
+    // Kinetic energy per atom of the species recycled into, 1/2 m V^2. Recycled atoms are
+    // born at rest: the density source adds no momentum, so they dilute the flow and this
+    // energy goes into heat (as for ionisation and recombination in izn_rec_reaction)
+    Field3D ke_per_atom;
+    if (channel.dilution_heating) {
+      ke_per_atom = zeroFrom(Nn);
+      if (IS_SET_NOBOUNDARY(species_to["velocity"])) {
+        const Field3D Vn = GET_NOBOUNDARY(Field3D, species_to["velocity"]);
+        ke_per_atom = 0.5 * AAn * SQ(Vn);
+      }
+      channel.target_recycle_ke_source = 0.0;
+      channel.wall_recycle_ke_source = 0.0;
+    }
 
     // Recycling at the divertor target plates
     if (target_recycle) {
@@ -332,6 +385,12 @@ void Recycling::transform_impl(GuardedOptions& state) {
 
           channel.target_recycle_energy_source[i] += recycle_energy_flow / volume;
           energy_source[i] += recycle_energy_flow / volume - pump_neutral_energy_sink;
+
+          if (channel.dilution_heating) {
+            const BoutReal ke_source = ke_per_atom[i] * recycle_particle_flow / volume;
+            channel.target_recycle_ke_source[i] += ke_source;
+            energy_source[i] += ke_source;
+          }
         }
       }
 
@@ -426,6 +485,73 @@ void Recycling::transform_impl(GuardedOptions& state) {
 
           channel.target_recycle_energy_source[i] += recycle_energy_flow / volume;
           energy_source[i] += recycle_energy_flow / volume - pump_neutral_energy_sink;
+
+          if (channel.dilution_heating) {
+            const BoutReal ke_source = ke_per_atom[i] * recycle_particle_flow / volume;
+            channel.target_recycle_ke_source[i] += ke_source;
+            energy_source[i] += ke_source;
+          }
+        }
+      }
+
+      // ExB flux through the target faces. evolve_density removes it from the ions
+      // (Div_n_bxGrad_f_B_XPPM with bndry_flux), but the loops above only recycle the
+      // parallel sheath flux. Recycle it with the same multiplier, energy and fast
+      // fraction.
+      if (channel.target_recycle_exb) {
+        channel.target_recycle_exb_density_source = 0.0;
+        channel.target_recycle_exb_energy_source = 0.0;
+
+        if ((std::abs(get<BoutReal>(species_from["charge"])) > 1e-5)
+            and state.isSection("fields") and state["fields"].isSet("phi")) {
+          // The same N, P and phi (sheath guard cells included) that evolve_density
+          // and evolve_pressure advect in finally()
+          const Field3D phi = get<Field3D>(state["fields"]["phi"]);
+          const Field3D P = get<Field3D>(species_from["pressure"]);
+
+          // Outward ExB flux per unit dx dz, >= 0, non-zero only in target cells
+          const auto n_fluxes = ExB_target_fluxes(N, phi, true);
+          const auto p_fluxes = ExB_target_fluxes(P, phi, true);
+          const Field3D n_out = n_fluxes.first + n_fluxes.second;
+          const Field3D p_out = p_fluxes.first + p_fluxes.second;
+
+          BOUT_FOR(i, N.getRegion("RGN_NOBNDRY")) {
+            if ((n_out[i] <= 0.0) and (p_out[i] <= 0.0)) {
+              continue;
+            }
+            const BoutReal multiplier = ((is_pump[i] > 0.5) and neutral_pump)
+                                            ? channel.pump_multiplier
+                                            : channel.target_multiplier;
+
+            // flow / volume = (flux dx dz) / (J dx dy dz)
+            const BoutReal per_volume = 1.0 / (J[i] * dy[i]);
+
+            const BoutReal recycle_density = multiplier * n_out[i] * per_volume;
+
+            // Fast part: the ion thermal energy that ExB carries out, (3/2) P flux,
+            // as removed in evolve_pressure (E_Div_VExB_32P).
+            // Thermal part: fixed energy per recycled atom.
+            const BoutReal recycle_energy =
+                multiplier * channel.target_fast_recycle_energy_factor
+                    * channel.target_fast_recycle_fraction * 1.5 * p_out[i] * per_volume
+                + recycle_density * (1 - channel.target_fast_recycle_fraction)
+                      * channel.target_energy;
+
+            channel.target_recycle_exb_density_source[i] = recycle_density;
+            channel.target_recycle_exb_energy_source[i] = recycle_energy;
+            // Totals include the ExB part
+            channel.target_recycle_density_source[i] += recycle_density;
+            channel.target_recycle_energy_source[i] += recycle_energy;
+
+            density_source[i] += recycle_density;
+            energy_source[i] += recycle_energy;
+
+            if (channel.dilution_heating) {
+              const BoutReal ke_source = ke_per_atom[i] * recycle_density;
+              channel.target_recycle_ke_source[i] += ke_source;
+              energy_source[i] += ke_source;
+            }
+          }
         }
       }
     }
@@ -568,6 +694,13 @@ void Recycling::transform_impl(GuardedOptions& state) {
                 recycle_particle_flow / volume - pump_neutral_particle_sink;
             energy_source(mesh->xend, iy, iz) +=
                 recycle_energy_flow / volume - pump_neutral_energy_sink;
+
+            if (channel.dilution_heating) {
+              const BoutReal ke_source =
+                  ke_per_atom(mesh->xend, iy, iz) * recycle_particle_flow / volume;
+              channel.wall_recycle_ke_source(mesh->xend, iy, iz) += ke_source;
+              energy_source(mesh->xend, iy, iz) += ke_source;
+            }
           }
         }
       }
@@ -694,6 +827,13 @@ void Recycling::transform_impl(GuardedOptions& state) {
                   recycle_particle_flow / volume - pump_neutral_particle_sink;
               energy_source(mesh->xstart, iy, iz) +=
                   recycle_energy_flow / volume - pump_neutral_energy_sink;
+
+              if (channel.dilution_heating) {
+                const BoutReal ke_source =
+                    ke_per_atom(mesh->xstart, iy, iz) * recycle_particle_flow / volume;
+                channel.wall_recycle_ke_source(mesh->xstart, iy, iz) += ke_source;
+                energy_source(mesh->xstart, iy, iz) += ke_source;
+              }
             }
           }
         }
@@ -748,6 +888,46 @@ void Recycling::outputVars(Options& state) {
              {"long_name",
               std::string("Target recycling energy source of ") + channel.to},
              {"source", "recycling"}});
+
+        if (channel.target_recycle_exb) {
+          set_with_attrs(
+              state[{std::string("S") + channel.to + std::string("_target_recycle_exb")}],
+              channel.target_recycle_exb_density_source,
+              {{"time_dimension", "t"},
+               {"units", "m^-3 s^-1"},
+               {"conversion", Nnorm * Omega_ci},
+               {"standard_name", "particle source"},
+               {"long_name", std::string("Target recycling particle source of ")
+                                 + channel.to + " from the ExB target flux"},
+               {"species", channel.to},
+               {"source", "recycling"}});
+
+          set_with_attrs(
+              state[{std::string("E") + channel.to + std::string("_target_recycle_exb")}],
+              channel.target_recycle_exb_energy_source,
+              {{"time_dimension", "t"},
+               {"units", "W m^-3"},
+               {"conversion", Pnorm * Omega_ci},
+               {"standard_name", "energy source"},
+               {"long_name", std::string("Target recycling energy source of ")
+                                 + channel.to + " from the ExB target flux"},
+               {"species", channel.to},
+               {"source", "recycling"}});
+        }
+
+        if (channel.dilution_heating) {
+          set_with_attrs(
+              state[{std::string("E") + channel.to + std::string("_target_recycle_ke")}],
+              channel.target_recycle_ke_source,
+              {{"time_dimension", "t"},
+               {"units", "W m^-3"},
+               {"conversion", Pnorm * Omega_ci},
+               {"standard_name", "energy source"},
+               {"long_name", std::string("Target recycling dilution heating of ")
+                                 + channel.to + " (1/2 m V^2 per recycled atom)"},
+               {"species", channel.to},
+               {"source", "recycling"}});
+        }
       }
 
       // Wall recycling
@@ -772,6 +952,20 @@ void Recycling::outputVars(Options& state) {
              {"standard_name", "energy source"},
              {"long_name", std::string("Wall recycling energy source of ") + channel.to},
              {"source", "recycling"}});
+
+        if (channel.dilution_heating) {
+          set_with_attrs(
+              state[{std::string("E") + channel.to + std::string("_wall_recycle_ke")}],
+              channel.wall_recycle_ke_source,
+              {{"time_dimension", "t"},
+               {"units", "W m^-3"},
+               {"conversion", Pnorm * Omega_ci},
+               {"standard_name", "energy source"},
+               {"long_name", std::string("Wall recycling dilution heating of ")
+                                 + channel.to + " (1/2 m V^2 per recycled atom)"},
+               {"species", channel.to},
+               {"source", "recycling"}});
+        }
       }
 
       // Neutral pump

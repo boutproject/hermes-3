@@ -39,6 +39,7 @@
 #include <bout/vector3d.hxx>
 
 #include <cmath>
+#include <utility>
 
 /*!
  * Diffusion in index space
@@ -52,6 +53,17 @@ Field3D Div_par_diffusion_index(const Field3D& f, bool bndry_flux = true);
 
 Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flux = true,
                               bool poloidal = false, bool positive = false);
+
+/// Poloidal ExB flux of n out through the target (non-periodic Y boundary) faces,
+/// exactly as Div_n_bxGrad_f_B_XPPM(n, f, bndry_flux = true, poloidal = true, positive)
+/// removes it.
+///
+/// Returns {lower, upper}: each is >= 0, non-zero only in the last domain cell next to
+/// that target (ystart or yend), and zero elsewhere. The value is a flux per unit dx dz:
+/// the flow through the face is value * dx * dz, and that cell loses value / (J * dy)
+/// per unit time.
+std::pair<Field3D, Field3D> ExB_target_fluxes(const Field3D& n, const Field3D& f,
+                                              bool positive = true);
 
 /// This version has an extra coefficient 'g' that is linearly interpolated
 /// onto cell faces
