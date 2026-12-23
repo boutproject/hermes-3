@@ -201,7 +201,6 @@ void Recycling::transform_impl(GuardedOptions& state) {
   const auto& dy = coord->dy();
   const auto& dx = coord->dx();
   const auto& dz = coord->dz();
-  const auto& g_22 = coord->g_22();
 
   for (auto& channel : channels) {
     const GuardedOptions species_from = state["species"][channel.from];
@@ -256,8 +255,7 @@ void Recycling::transform_impl(GuardedOptions& state) {
           BoutReal flux = -0.5 * (N[i] + N[ig]) * 0.5 * (V[i] + V[ig]);
           flux = std::max(flux, 0.0);
 
-          BoutReal daparsheath = (J[i] + J[ig]) / (sqrt(g_22[i]) + sqrt(g_22[ig])) * 0.5
-                                 * (dx[i] + dx[ig]) * 0.5 * (dz[i] + dz[ig]);
+          const BoutReal daparsheath = coord->cell_area_ylow()[i];
           BoutReal volume = J[i] * dx[i] * dy[i] * dz[i];
 
           // If cell is a pump, overwrite multiplier with pump multiplier
@@ -349,9 +347,7 @@ void Recycling::transform_impl(GuardedOptions& state) {
           BoutReal flux = 0.5 * (N[i] + N[ig]) * 0.5 * (V[i] + V[ig]);
           flux = std::max(flux, 0.0);
 
-          BoutReal daparsheath = (J[i] + J[ig]) / (sqrt(g_22[i]) + sqrt(g_22[ig])) * 0.5
-                                 * (dx[i] + dx[ig]) * 0.5 * (dz[i] + dz[ig]);
-
+          const BoutReal daparsheath = coord->cell_area_yhigh()[i];
           BoutReal volume = J[i] * dx[i] * dy[i] * dz[i];
 
           // If cell is a pump, overwrite multiplier with pump multiplier
