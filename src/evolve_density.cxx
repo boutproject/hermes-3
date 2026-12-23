@@ -259,14 +259,23 @@ void EvolveDensity::finally(const Options& state) {
   const auto& species = state["species"][name];
   N = get<Field3D>(species["density"]);
 
+  bool exb_flows_set = false;
+
   if ((fabs(charge) > 1e-5) and state.isSection("fields")
       and state["fields"].isSet("phi")) {
     // Electrostatic potential set and species is charged -> include ExB flow
 
     const Field3D phi = get<Field3D>(state["fields"]["phi"]);
 
-    ddt(N) = -Div_n_bxGrad_f_B_XPPM(N, phi, bndry_flux, poloidal_flows,
-                                    true); // ExB drift
+    if (diagnose and !N.isFci()) {
+      // Save the ExB flows through cell faces for output
+      ddt(N) = -Div_n_bxGrad_f_B_XPPM(N, phi, bndry_flux, poloidal_flows, true,
+                                      &exb_flow_xlow, &exb_flow_ylow); // ExB drift
+      exb_flows_set = true;
+    } else {
+      ddt(N) = -Div_n_bxGrad_f_B_XPPM(N, phi, bndry_flux, poloidal_flows,
+                                      true); // ExB drift
+    }
   } else {
     ddt(N) = 0.0;
   }
@@ -348,12 +357,24 @@ void EvolveDensity::finally(const Options& state) {
 
     if (species.isSet("particle_flow_xlow")) {
       flow_xlow = GET_VALUE(Field3D, species["particle_flow_xlow"]);
+      if (exb_flows_set) {
+        flow_xlow = flow_xlow + exb_flow_xlow;
+      }
+    } else if (exb_flows_set) {
+      flow_xlow = exb_flow_xlow;
     }
     if (species.isSet("particle_flow_ylow")) {
       if (species.isSet("velocity")) {
         flow_ylow += GET_VALUE(Field3D, species["particle_flow_ylow"]);
       } else {
         flow_ylow = GET_VALUE(Field3D, species["particle_flow_ylow"]);
+      }
+    }
+    if (exb_flows_set) {
+      if (species.isSet("velocity") or species.isSet("particle_flow_ylow")) {
+        flow_ylow = flow_ylow + exb_flow_ylow;
+      } else {
+        flow_ylow = exb_flow_ylow;
       }
     }
   }
@@ -428,6 +449,26 @@ void EvolveDensity::outputVars(Options& state) {
            {"long_name", name + " particle flow in Y. Note: May be incomplete."},
            {"species", name},
            {"source", "evolve_density"}});
+    }
+    if (exb_flow_xlow.isAllocated()) {
+      set_with_attrs(state[fmt::format("pf{}_exb_xlow", name)], exb_flow_xlow,
+                     {{"time_dimension", "t"},
+                      {"units", "s^-1"},
+                      {"conversion", rho_s0 * SQ(rho_s0) * Nnorm * Omega_ci},
+                      {"standard_name", "particle flow"},
+                      {"long_name", name + " ExB particle flow in X"},
+                      {"species", name},
+                      {"source", "evolve_density"}});
+    }
+    if (exb_flow_ylow.isAllocated()) {
+      set_with_attrs(state[fmt::format("pf{}_exb_ylow", name)], exb_flow_ylow,
+                     {{"time_dimension", "t"},
+                      {"units", "s^-1"},
+                      {"conversion", rho_s0 * SQ(rho_s0) * Nnorm * Omega_ci},
+                      {"standard_name", "particle flow"},
+                      {"long_name", name + " ExB particle flow in Y"},
+                      {"species", name},
+                      {"source", "evolve_density"}});
     }
   }
 }
