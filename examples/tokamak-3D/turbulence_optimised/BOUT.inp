@@ -91,6 +91,24 @@ phi_boundary_timescale = 1e-6
 precondition_n0 = true                  # Enable preconditioner for the n=0 part of the vorticity + parallel electron momentum block
 precondition_n0_reuse_steps = 10        # Adjust the number of internal solver steps for which the vorticity preconditioner is reused
 
+###### Tune the vorticity preconditioner #######
+
+# Use mumps to precondition the CoupledXY solve which is part of the vorticity preconditioner
+[vorticity:n0_solver:petsc]
+ksp_type = preonly
+pc_type = lu
+pc_factor_mat_solver_type = mumps
+
+# # Alternatively, use PETSc's telescope preconditioner
+# [vorticity:n0_solver:petsc]
+# ksp_type = preonly
+# pc_type = telescope
+# pc_telescope_reduction_factor = 128 # Change this to the number of core being used
+# telescope_ksp_type = preonly
+# telescope_pc_type = lu
+
+#################################################
+
 [sheath_boundary]
 bohm_smoothing = 0.005                  # Increases sheath fluxes by at most 0.25%
 

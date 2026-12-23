@@ -56,3 +56,10 @@ This prevents a buildup of particles and heat in the core
 before turbulence has got going, which can trigger huge transients which
 cause the simulation to crash. After turbulence has developed the anomalous
 diffusivities can be ramped down or turned off entirely.
+
+Note that the vorticity preconditioner will solve the reduced shear-Alfven 
+wave system using BOUT++'s CoupledXY solver interface to PETSc. By default, 
+it will use gmres with ilu preconditioning. Some other options are provided 
+in the input file, outlined in the section `[vorticity:n0_solver:petsc]`. 
+Using PETSc's telescope preconditioner has been found to generally work 
+quite well. 
