@@ -12,7 +12,7 @@ twistshift = true
 
 [mesh]
 
-file = "tokamak_high_ny.nc"
+file = "tokamak.nc"
 
 extrapolate_y = false  # Can result in negative Jacobians in guard cells
 

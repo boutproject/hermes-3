@@ -30,10 +30,11 @@ performance of the viscosity preconditioners:
 bohm_smoothing = 0.005              # Increases sheath fluxes by at most 0.25%
 ```
 
-The grid is 40x192x81, and at this high poloidal resolution preconditioning
-(particularly of the viscosities and vorticity) provides significant speedup.
-The performance improvement becomes more apparent as the initial electric field
-transient relaxes and turbulent fluctuations develop.
+Preconditioning (particularly of the viscosities and vorticity) will provides 
+significant speedup through reducing the number of RHS iterations and/or increasing 
+the size of the timestep taken by CVODE. The performance improvements will typically 
+be more apparent on larger grids, especially those with high poloidal resolution, 
+and as the initial electric field transient relaxes and turbulent fluctuations develop.
 
 To aid with initialising the simulation, anomalous diffusion is enabled for
 both species:
