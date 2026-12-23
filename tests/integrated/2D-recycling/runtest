@@ -214,14 +214,9 @@ def reconstruct_target_recycle(name):
     for param in params:
         sheath[param] = at_sheath(d[param], i, g)
 
-    daparsheath = (
-        (d["J"][i] + d["J"][g])
-        / (np.sqrt(d["g_22"][i]) + np.sqrt(d["g_22"][g]))
-        * 0.5
-        * (d["dx"][i] + d["dx"][g])
-        * 0.5
-        * (d["dz"][i] + d["dz"][g])
-    )
+    # Parallel face area, as in BOUT++ cell_area_ylow/yhigh
+    area = d["J"] / np.sqrt(d["g_22"]) * d["dx"] * d["dz"]
+    daparsheath = at_sheath(area, i, g)
 
     ### Floors
     Nnlim = floor(d["Nd"], density_floor)
