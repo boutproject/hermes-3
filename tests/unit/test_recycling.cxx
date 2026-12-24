@@ -2,8 +2,10 @@
 #include "gtest/gtest.h"
 
 #include "fake_mesh_fixture.hxx"
+#include "fake_solver.hxx"
 #include "test_extras.hxx" // FakeMesh
 
+#include "../../include/evolve_density.hxx"
 #include "../../include/recycling.hxx"
 
 /// Global mesh
@@ -131,4 +133,62 @@ TEST_F(RecyclingTest, TargetPumpSource) {
       ASSERT_LT(pump_energy_source[i], 0.0);
     }
   }
+}
+
+// Check 100% target recycling conservation with non-uniform guard-cell metrics
+// and SOL recycling enabled without radial edge flows
+TEST_F(RecyclingTest, TargetConservationAndSolWithoutFlows) {
+  static_cast<FakeMesh*>(mesh)->ix_separatrix = 0;
+  Coordinates::FieldMetric metric{0.0, mesh};
+  BOUT_FOR_SERIAL(i, metric.getRegion("RGN_ALL")) { metric[i] = 1.0 + i.y(); }
+  auto* coord = mesh->getCoordinates();
+  coord->setDx(metric, false);
+  coord->setJ(metric, false);
+
+  FakeSolver solver;
+  Options options{{"units", {{"eV", 1.0}, {"inv_meters_cubed", 1.0}, {"seconds", 1.0}}},
+                  {"test", {{"species", "d+"}}},
+                  {"d+",
+                   {{"AA", 2.0},
+                    {"charge", 1.0},
+                    {"recycle_as", "d"},
+                    {"target_recycle", true},
+                    {"sol_recycle", true}}}};
+
+  EvolveDensity evolve_ions("d+", options, &solver);
+  Recycling recycling("test", options, nullptr);
+  recycling.declareAllSpecies({"d+", "d"});
+
+  Field3D Vi = 0.0;
+  const BoutReal y_mid = 0.5 * (mesh->ystart + mesh->yend);
+  BOUT_FOR_SERIAL(i, Vi.getRegion("RGN_ALL")) { Vi[i] = i.y() - y_mid; }
+
+  Options state{{"species",
+                 {{"d+",
+                   {{"AA", 2.0},
+                    {"density", Field3D{1.0}},
+                    {"velocity", Vi},
+                    {"temperature", Field3D{1.0}},
+                    {"density_source", Field3D{0.0}}}},
+                  {"d",
+                   {{"AA", 2.0},
+                    {"density", Field3D{1.0}},
+                    {"temperature", Field3D{1.0}},
+                    {"pressure", Field3D{1.0}}}}}}};
+
+  recycling.transform(state);
+  evolve_ions.finally(state);
+
+  const Field3D neutral_source = state["species"]["d"]["density_source"].as<Field3D>();
+  const Field3D ddt_ion_density = solver.getTimeDerivs()["Nd+"].as<Field3D>();
+
+  BoutReal neutral_source_int = 0.0;
+  BoutReal ion_loss_int = 0.0;
+  BOUT_FOR_SERIAL(i, neutral_source.getRegion("RGN_NOBNDRY")) {
+    neutral_source_int += neutral_source[i] * coord->cell_volume()[i];
+    ion_loss_int -= ddt_ion_density[i] * coord->cell_volume()[i];
+  }
+
+  EXPECT_GT(neutral_source_int, 0.0);
+  EXPECT_NEAR(neutral_source_int, ion_loss_int, 1e-12);
 }

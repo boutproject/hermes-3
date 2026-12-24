@@ -201,7 +201,6 @@ void Recycling::transform_impl(GuardedOptions& state) {
   const auto& dy = coord->dy();
   const auto& dx = coord->dx();
   const auto& dz = coord->dz();
-  const auto& g_22 = coord->g_22();
 
   for (auto& channel : channels) {
     const GuardedOptions species_from = state["species"][channel.from];
@@ -256,8 +255,7 @@ void Recycling::transform_impl(GuardedOptions& state) {
           BoutReal flux = -0.5 * (N[i] + N[ig]) * 0.5 * (V[i] + V[ig]);
           flux = std::max(flux, 0.0);
 
-          BoutReal daparsheath = (J[i] + J[ig]) / (sqrt(g_22[i]) + sqrt(g_22[ig])) * 0.5
-                                 * (dx[i] + dx[ig]) * 0.5 * (dz[i] + dz[ig]);
+          const BoutReal daparsheath = coord->cell_area_ylow()[i];
           BoutReal volume = J[i] * dx[i] * dy[i] * dz[i];
 
           // If cell is a pump, overwrite multiplier with pump multiplier
@@ -349,9 +347,7 @@ void Recycling::transform_impl(GuardedOptions& state) {
           BoutReal flux = 0.5 * (N[i] + N[ig]) * 0.5 * (V[i] + V[ig]);
           flux = std::max(flux, 0.0);
 
-          BoutReal daparsheath = (J[i] + J[ig]) / (sqrt(g_22[i]) + sqrt(g_22[ig])) * 0.5
-                                 * (dx[i] + dx[ig]) * 0.5 * (dz[i] + dz[ig]);
-
+          const BoutReal daparsheath = coord->cell_area_yhigh()[i];
           BoutReal volume = J[i] * dx[i] * dy[i] * dz[i];
 
           // If cell is a pump, overwrite multiplier with pump multiplier
@@ -443,7 +439,9 @@ void Recycling::transform_impl(GuardedOptions& state) {
                  or (channel.pfr_fast_recycle_fraction > 0)) {
         throw BoutException("SOL/PFR fast recycle enabled but no cell edge heat flow "
                             "available, check your wall BC choice");
-      };
+      } else {
+        energy_flow_xlow = 0.0;
+      }
 
       if (species_from.isSet("particle_flow_xlow")) {
         particle_flow_xlow = get<Field3D>(species_from["particle_flow_xlow"]);
@@ -451,7 +449,9 @@ void Recycling::transform_impl(GuardedOptions& state) {
                  or (channel.pfr_fast_recycle_fraction > 0)) {
         throw BoutException("SOL/PFR fast recycle enabled but no cell edge particle flow "
                             "available, check your wall BC choice");
-      };
+      } else {
+        particle_flow_xlow = 0.0;
+      }
     }
 
     // Recycling at the SOL edge (2D/3D only)
