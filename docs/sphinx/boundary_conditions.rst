@@ -486,7 +486,7 @@ Flux Coordinate Independent approach (Fci)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Fci does not support the usual domain composition into ``target``, ``sol`` and ``PFR``.
-All recycling in Fci is treated as ``target`` and throw an exception if any other
+All recycling in Fci is treated as ``target`` and an exception is thrown when any other
 recycling is added.
 
 Diagnostic variables and settings
