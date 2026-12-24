@@ -482,6 +482,13 @@ A cell must satisfy the following conditions to be considered part of the pump:
 
 The field `is_pump` must be created by the user and added to the grid file as a `Field2D`.
 
+Flux Coordinate Independent approach (Fci)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Fci does not support the usual domain composition into ``target``, ``sol`` and ``PFR``.
+All recycling in Fci is treated as ``target`` and an exception is thrown when any other
+recycling is added.
+
 Diagnostic variables and settings
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

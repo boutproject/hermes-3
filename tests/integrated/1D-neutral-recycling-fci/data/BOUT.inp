@@ -1,0 +1,99 @@
+nout = 1
+timestep = 1
+
+
+[mesh:paralleltransform]
+type = fci
+
+[mesh]
+
+file = "../../../grids/slab_with_BC/MMS_straight_slab_8_256_4_True.fci.grid.nc"
+
+[solver]
+mxstep = 10000
+type = pvode
+rtol = 1e-5
+atol = 1e-8
+
+[hermes]
+# Note: collisions are needed to be able to calculate parallel conduction
+components = (h+, e, h, sound_speed, sheath_boundary_fci, braginskii_collisions, braginskii_conduction, recycling)
+
+Nnorm = 1e19  # Reference density [m^-3]
+Bnorm = 1   # Reference magnetic field [T]
+Tnorm = 50   # Reference temperature [eV]
+
+################################################################
+# Ions
+
+[h+]
+type = evolve_density, evolve_momentum, evolve_pressure
+
+AA = 1
+charge = 1
+thermal_conduction = true
+dissipative = true
+
+recycle_as = h
+target_recycle = true
+target_recycle_multiplier = 0.9
+
+[Nh+]
+function = 1.0
+bndry_all = neumann
+
+source = 0.0
+
+[NVh+]
+function = 0.0
+bndry_all = neumann
+
+[Ph+]
+function = 1.0
+bndry_all = neumann
+
+source = 0.0
+
+[e]
+type = quasineutral, zero_current, evolve_pressure
+
+AA = 1.0 / 1836.0
+charge = -1
+thermal_conduction = true
+dissipative = true
+
+[Pe]
+function = 1.0
+bndry_all = neumann
+
+source = `Ph+`:source
+
+[recycling]
+
+species = h+
+
+[h]
+type = neutral_mixed
+
+AA = 1.0
+
+neutral_lmax = 0.02
+flux_limit = -1.0
+
+evolve_momentum = true
+
+
+[Nh]
+function = 1e-4
+bndry_all = neumann
+bndry_par_all = parallel_neumann_o1
+
+[NVh]
+function = 1e-4
+bndry_all = neumann
+bndry_par_all = parallel_neumann_o1
+
+[Ph]
+function = 1e-4
+bndry_all = neumann
+bndry_par_all = parallel_neumann_o1

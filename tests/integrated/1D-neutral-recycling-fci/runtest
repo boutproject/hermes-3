@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+
+# Python script to run and analyse MMS test
+
+import sys
+
+import numpy as np
+from boutdata.collect import collect
+from boututils.run_wrapper import launch_safe, shell
+
+gridpath = "../../../grids/slab_with_BC/"
+
+
+def gridname(ny):
+    return gridpath + "MMS_straight_slab_8_128_4_True.fci.grid.nc"
+
+
+nout = 10
+timestep = 1e2 / nout
+recycling_coefficient = 0.7689
+
+nproc = 1
+args = f"nout={nout} timestep={timestep} h+:target_recycle_multiplier={recycling_coefficient}"
+
+print("Running with " + args)
+
+# Delete old data
+shell("rm data/BOUT.dmp.*.nc")
+
+# Command to run
+cmd = "../../../hermes-3 " + args
+# Launch using MPI
+_, out = launch_safe(cmd, nproc=nproc, pipe=True)
+
+
+success = True
+
+
+n_i = collect("Nh+", tind=[0, nout], path="data", info=False)[:, 2:-2, :, :]
+int_n_i = np.sum(n_i, axis=(1, 2, 3))
+diff_n_i = np.diff(int_n_i)
+
+n_n = collect("Nh", tind=[0, nout], path="data", info=False)[:, 2:-2, :, :]
+int_n_n = np.sum(n_n, axis=(1, 2, 3))
+diff_n_n = np.diff(int_n_n)
+
+print(f"Ion integrated density: {int_n_i}")
+print(f"Neutral integrated density: {int_n_n}")
+
+print(f"Ion density difference: {diff_n_i}")
+print(f"Neutral density difference: {diff_n_n}")
+
+diff_ratio = diff_n_n / diff_n_i
+print(f"Density difference ratio: {diff_ratio}")
+
+tol = 1e-5
+for i in range(diff_ratio.size):
+    if abs(abs(diff_ratio[i]) - recycling_coefficient) > tol:
+        success = False
+
+
+if success:
+    print(" => Test passed")
+    sys.exit(0)
+else:
+    print(" => Test failed")
+    sys.exit(1)
