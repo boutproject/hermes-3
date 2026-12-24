@@ -16,10 +16,11 @@ CVODE
    A high-order time accurate solver. CVODE capability was initially
    developed for 3D turbulence simulations. By default, it's configured
    to be matrix-free and preconditioned using physical preconditioners
-   for electron conduction and neutral cross-field diffusion. It has
-   an adaptive order algorithm and will try to go as high order
-   in time as possible and take long timesteps. The timestep is limited either
-   by the truncation error (the time integration error) or, more commonly, by solver failures.
+   for electron conduction and neutral cross-field diffusion, as well as optional
+   preconditioners for parallel viscosity and vorticity. It has an adaptive order
+   algorithm and will try to go as high order in time as possible and take long timesteps.
+   The timestep is limited either by the truncation error (the time integration error) or,
+   more commonly, by solver failures.
    See the `developer page <https://computing.llnl.gov/
    projects/sundials/cvode>`__ for details. CVODE is required for 3D
    turbulence simulations. For 2D or 1D, it is generally very slow, but
@@ -91,6 +92,103 @@ rtol = 1e-5
    Relative tolerance for the solver, the primary driver of convergence.
    Available in all solvers.
 
+Physics-based preconditioners
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+All physics-based preconditioners require the solver setting `cvode_precon_method = user`.
+
+Parallel thermal conduction
+"""""""""""""""""""""""""""
+
+Enable for a given plasma species using the species-level options in the input file,
+e.g. to enable for both electrons and ions:
+
+.. code-block:: ini
+
+   [e]
+   precondition = true
+
+   [i]      # or [d+]
+   precondition = true
+
+
+Neutral cross-field diffusion
+"""""""""""""""""""""""""""""
+
+Enable for a neutral species (e.g. `d`) using:
+
+.. code-block:: ini
+
+   [d]
+   precondition = true
+
+
+Parallel viscosity
+""""""""""""""""""
+
+If electron/ion Braginskii viscosities are included in the model, the parallel
+viscosities can be preconditioned with:
+
+.. code-block:: ini
+
+   [braginskii_electron_viscosity]
+   precondition = true
+
+   [braginskii_ion_viscosity]
+   precondition = true
+
+Axisymmetric vorticity
+""""""""""""""""""""""
+
+Enable the axisymmetric vorticity preconditioner in ``BOUT.inp`` with:
+
+.. code-block:: ini
+
+   [vorticity]
+   precondition_n0 = true
+
+Only the axisymmetric part is preconditioned because this is often the
+stiffest part of the equations being solved, even in 3D turbulence simulations.
+
+A simplified and linearised system of equations containing the stiff shear Alfvén
+wave is solved in each preconditioner call. This couples the parallel electron momentum :math:`nv`
+with the electrostatic potential :math:`\phi` (and, in electromagnetic simulations, the electromagnetic
+potential :math:`A_\parallel`). The preconditioner estimates the residuals :math:`\delta \phi`,
+:math:`\delta nv`, and (if evolved) :math:`\delta A_\parallel`.
+For a single ion species, and with no viscosity, the system solved is
+
+.. math::
+
+   \begin{bmatrix}
+   1 & -\frac{\bar{n}}{\sqrt{B}} \nabla_\parallel & -\frac{\bar{n}}{\gamma \sqrt{B}} \\
+   -\frac{\gamma^2}{A_e} \nabla \cdot \left(\sqrt{B} \mathbf{b} \cdot \right) & K & -\gamma \nabla \cdot \left( \frac{\bar{n}}{A_i} \mathbf{b} \cdot \right) \\
+   \frac{\beta\gamma\sqrt{B}}{A_e} & 0 & -\frac{\partial}{\partial r} + \beta \frac{\bar{n}}{A_i}
+   \end{bmatrix}
+   \begin{bmatrix}
+   \frac{\bar{n}}{\sqrt{B}} \left(\nabla_\parallel \delta \phi + \frac{\delta A_\parallel}{\gamma} \right) \\
+   \delta \phi \\
+   \delta A_\parallel
+   \end{bmatrix}
+   =
+   \begin{bmatrix}
+   0 \\
+   -\bar{r}_\varpi + \frac{\gamma}{A_e} \nabla \cdot \left( \mathbf{b} \bar{r}_{nv} \right) \\
+   \frac{\beta}{A_e} \bar{r}_{nv}
+   \end{bmatrix}
+
+where :math:`\bar{r}_X` is the toroidally averaged Krylov residual for a given variable :math:`X`,
+:math:`\bar{n}` is the toroidally averaged density, :math:`A_e` and :math:`A_i` are the normalised
+electron and ion masses, :math:`\gamma` is the BDF step used in CVODE, :math:`\beta` is the normalised
+electromagnetic beta. :math:`K` is an operator which accounts for boundary conditions and numerical (Lax)
+dissipation in the electrostatic potential. If running an electrostatic simulation,
+:math:`\delta A_\parallel=0` and only the first two rows are solved.
+
+BOUT++'s ``CoupledXY`` interface assembles and solves these equations together.
+The matrix can be reused for ``precondition_n0_reuse_steps`` further steps (default 10).
+This solver requires PETSc and does not work with 3D metric coefficients.
+
+The backend uses PETSc defaults, or can be modified using a `[vorticity:n0_solver:petsc]`
+section in the input file.
 
 Configuring SNES
 ~~~~~~~~~~~~~~~~~~~~~

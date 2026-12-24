@@ -6,9 +6,17 @@
 #include <bout/invert_laplace.hxx>
 #include <bout/vectormetric.hxx>
 
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
 #include "component.hxx"
 
-/// Evolve electron density in time
+class CoupledXY;
+struct PreconditionedMomentum;
+
+/// Evolve vorticity in time
 ///
 struct Vorticity : public NamedComponent<Vorticity> {
   /// Options
@@ -52,8 +60,18 @@ struct Vorticity : public NamedComponent<Vorticity> {
   ///     Parallel dissipation of vorticity?
   ///   - damp_core_vorticity: bool, default false
   ///     Damp axisymmetric component of vorticity in cell next to core boundary
+  ///   - precondition_n0: bool, default false
+  ///     Precondition axisymmetric vorticity and parallel momentum.
+  ///   - precondition_n0_couple_momentum: bool, default true
+  ///     Include cross-corrections between the vorticity and momentum residuals
   ///
   Vorticity(std::string name, Options& options, Solver* solver);
+
+  /// Give the vorticity preconditioner access to the preconditioned momentum residual.
+  /// This is necessary if electron viscosity is enabled and is preconditioned, as the
+  /// vorticity preconditioner solves a coupled, simplified subset of the vorticity +
+  /// potential + electron momentum block.
+  void bindPreconMomentum(const std::vector<std::unique_ptr<Component>>& components);
 
   /// Optional inputs
   /// - fields
@@ -61,6 +79,9 @@ struct Vorticity : public NamedComponent<Vorticity> {
   ///                  Not including diamagnetic or polarisation currents
   ///
   void finally(const Options& state) override;
+
+  /// Axisymmetric vorticity + electron momentum + potential preconditioner
+  void precon(const Options& state, BoutReal gamma) override;
 
   void outputVars(Options& state) override;
 
@@ -126,6 +147,21 @@ private:
 
   bool split_n0;                        // Split phi into n=0 and n!=0 components
   std::unique_ptr<LaplaceXY> laplacexy; // Laplacian solver in X-Y (n=0)
+
+  struct N0Solver {
+    explicit N0Solver(Options& options);
+    ~N0Solver();
+    Options& options;
+    bool sheath, check, couple_momentum;
+    BoutReal dissipation;
+    int reuse_steps;
+    const PreconditionedMomentum* momentum{
+        nullptr}; // Owned by the electron momentum component
+    std::unique_ptr<CoupledXY> solver;
+    struct System;
+    std::unique_ptr<System> system; // Created once the state supplies the active fields
+  };
+  std::optional<N0Solver> n0_solver;
 
   Coordinates::FieldMetric Bsq;       // SQ(coord->Bxy())
   VectorMetric Curlb_B;               // Curvature vector Curl(b/B)
