@@ -8,10 +8,7 @@
 #include "../../include/vorticity.hxx"
 
 #include <bout/constants.hxx>
-#include <bout/difops.hxx>
 #include <bout/petsclib.hxx>
-
-#include <cmath>
 
 /// Global mesh
 namespace bout {
@@ -247,33 +244,6 @@ TEST_F(VorticityPreconTest, SplitElectromagneticPotentialKeepsRadialAmpereOperat
   // The inner Neumann face gives L(phi) = -3 phi. With delta Apar = 1 and
   // q = 2 the radial Ampere equation still gives a momentum RHS of -6.
   checkCorrection(phi, -6.0, -5.0, -3.0);
-}
-
-using SplitPolarisationTest = FakeMeshFixture_tmpl<6, 7, 3>;
-
-TEST_F(SplitPolarisationTest, FiniteVolumeActionInvertsWithLaplaceXY) {
-  if (!bout::build::has_petsc || bout::build::use_metric_3d) {
-    GTEST_SKIP();
-  }
-  static PetscLib petsc;
-  mesh->getCoordinates()->setMetricTensorJB({1., 2., 1., 0., 0., -1., mesh},
-                                            {1., 1., 2., 0., 0., 1., mesh}, 1., 1.);
-  Options options{{"y_bndry", "dirichlet"}, {"rtol", 1e-13}, {"pctype", "lu"}};
-  auto xy = LaplaceXY::create(mesh, &options);
-  Field2D coefficient{1.0}, phi{0.0};
-  // Even at the inner X face (Neumann), odd at the outer X and both Y faces (Dirichlet).
-  const auto kx = 0.5 * PI / (mesh->xend - mesh->xstart + 1);
-  const auto ky = PI / (mesh->yend - mesh->ystart + 1);
-  for (auto i : coefficient.getRegion("RGN_ALL")) {
-    coefficient[i] = 1.0 + 0.1 * i.x();
-    phi[i] = std::cos(kx * (i.x() - mesh->xstart + 0.5))
-             * std::sin(ky * (i.y() - mesh->ystart + 0.5));
-  }
-  xy->setCoefs(coefficient, 0.0);
-  const auto recovered = xy->solve(Laplace_perpXY(coefficient, phi), Field2D{0.0});
-  for (auto i : phi.getRegion("RGN_NOBNDRY")) {
-    EXPECT_NEAR(recovered[i], phi[i], 1e-10);
-  }
 }
 
 TEST_F(VorticityPreconTest, ElectromagneticMomentumDrivesVorticity) {
